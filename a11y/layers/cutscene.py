@@ -36,6 +36,7 @@ MATCH = 0.86         # parecido mínimo con la frase entera (TM_CCOEFF_NORMED)
 MATCH_PREFIX = 0.92  # ... y con su principio (más estricto: es un trozo más pequeño)
 MIN_PREFIX_ARMED = 20  # con la cinemática en marcha, basta con las primeras 2-3 letras de la frase que toca
 MATCH_ARMED = 0.88
+STICKY = 0.8        # s que se mantiene una frase reconocida aunque un fotograma no se reconozca
 ARMED_FOR = 8.0      # s que se sigue esperando la siguiente frase de la cinemática
 THUMB = (32, 18)     # miniatura de la pantalla para reconocer los segundos de antes de una cinemática
 LEAD_KEEP = 6.0      # s de miniaturas que se guardan
@@ -98,6 +99,7 @@ class CutsceneMemory:
         self._reject: dict[str, float] = {}            # id -> hasta cuándo no se reconoce (el OCR dijo otra cosa)
         self._active_until = 0.0
         self._masks: dict[str, np.ndarray] = {}
+        self._hold: dict[str, tuple] = {}              # frases reconocidas hace un momento (no se sueltan por un fotograma)
         self._thumbs: deque = deque()                  # (cuándo, miniatura) de los últimos segundos
         self.leads: dict[str, list] = {}               # cinemática -> miniaturas de los segundos de antes
         self._run_lead: list = []
@@ -441,7 +443,33 @@ class CutsceneMemory:
             mx = int(round((x0 + loc[0]) / SCALE)) + frame_rect[0]
             my = int(round((y0 + loc[1]) / SCALE)) + frame_rect[1]
             hits.append(Hit(shot.key, (mx, my, w, h), None, shot.style, typing, sid))
+        # Una frase reconocida no se suelta por un fotograma en el que no se reconozca (un destello, una letra
+        # que se anima…): sigue puesta mientras siga habiendo texto en su sitio y no salga otra frase encima.
+        # Si se soltara y se volviera a coger, la traducción parpadearía.
+        got = {h.sid for h in hits}
+        for sid, (h, t) in list(self._hold.items()):
+            if sid in got:
+                continue
+            if (now - t > STICKY or self._reject.get(sid, 0.0) > now
+                    or any(_overlap(h.rect, o.rect) > 0.3 for o in hits)
+                    or not self._has_ink(small, frame_rect, h.rect, sid)):
+                del self._hold[sid]
+                continue
+            hits.append(h)
+        for h in hits:
+            if h.sid in got:
+                self._hold[h.sid] = (h, now)
         return hits
+
+    def _has_ink(self, small: np.ndarray, frame_rect: tuple, rect: tuple, sid: str) -> bool:
+        """¿Sigue habiendo letras donde estaba la frase? (si se ha ido, la zona queda lisa)"""
+        tpl = self.template(sid)
+        x, y, w, h = rect
+        rx, ry = int((x - frame_rect[0]) * SCALE), int((y - frame_rect[1]) * SCALE)
+        win = small[max(0, ry):ry + max(1, int(h * SCALE)), max(0, rx):rx + max(1, int(w * SCALE))]
+        if win.size == 0 or tpl is None:
+            return False
+        return float(win.std()) >= 0.35 * float(tpl.std())
 
     def letters_mask(self, sid: str, size: tuple[int, int]) -> np.ndarray | None:
         """Dónde van las letras de la frase entera (a tamaño real, `size` = (ancho, alto)), para borrarlas ya
@@ -509,3 +537,12 @@ class CutsceneMemory:
             if best is not None and abs((started - best[0]) - want) < 0.6:
                 out.append(best[1].ravel().astype(int).tolist())
         return out
+
+
+def _overlap(a, b) -> float:
+    ax, ay, aw, ah = a[:4]
+    bx, by, bw, bh = b[:4]
+    iw = max(0, min(ax + aw, bx + bw) - max(ax, bx))
+    ih = max(0, min(ay + ah, by + bh) - max(ay, by))
+    small = min(aw * ah, bw * bh)
+    return iw * ih / small if small > 0 else 0.0

@@ -395,3 +395,61 @@ def test_lines_are_recorded_even_if_they_vanished_before_being_translated(tmp_pa
     mem.tick(3.5 + 9.0)                              # nada nuevo en un rato: la cinemática ha terminado
     assert [[mem.shots[s].key for s in r] for r in mem.runs] == [[LINES["A"], LINES["B"]]]
     assert mem.jobs and mem.jobs[0]["run"] == mem.runs[0]   # y se repasará (y traducirá) con calma
+
+
+def test_a_recognised_line_is_not_dropped_by_one_odd_frame(tmp_path):
+    fr = _record_with_lead(tmp_path)
+    mem = CutsceneMemory(tmp_path, "lead")
+    mem.note_frame(small(_pre_scene()), 300.0)
+    assert [h.key for h in mem.watch(small(scene(LINES["A"], 0.5)), fr, 300.5)] == [LINES["A"]]
+    flash = scene(LINES["A"], 0.6).astype(np.int16)
+    flash[400:, :] = np.clip(flash[400:, :] * 0.4 + 140, 0, 255)   # destello: el recorte no se reconoce
+    hits = mem.watch(small(flash.astype(np.uint8)), fr, 300.6)
+    assert [h.key for h in hits] == [LINES["A"]]                    # pero la frase sigue puesta
+    assert mem.watch(small(scene("")), fr, 300.7) == []              # se ha ido: se quita
+
+
+def test_text_that_types_itself_is_only_translated_once_complete():
+    import time as _time
+
+    sent = []
+    text = "Last night I went to sleep early."
+    reads = [text[:n] for n in (9, 16, 24, len(text))]
+
+    class Ocr(OcrEngine):
+        i = -1
+
+        def recognize(self, img):
+            self.i += 1
+            return [OcrLine(reads[min(self.i, len(reads) - 1)], 100, 400, 700, 40, 0.95)]
+
+    class Grab:
+        i = 0
+
+        def grab(self):
+            self.i += 1
+            return Frame(np.random.default_rng(self.i).integers(0, 255, (540, 960, 3), dtype=np.uint8), 0, 0,
+                         (0, 0, 960, 540))
+
+        def close(self):
+            pass
+
+    class Tr(Translator):
+        name = "t"
+
+        def translate_many(self, texts, s, t):
+            sent.extend(texts)
+            return ["ES " + x for x in texts]
+
+    w = Watch()
+    w.last_press = -1e9   # nadie ha pulsado nada: el texto pasa solo
+    p = TranslationPipeline(Grab(), Ocr(), TranslationService(Tr(), None, "en", "es"),
+                            TranslationConfig(stability_passes=1, ignore_dimmed=False, source_lang="en"))
+    p.cutscenes = CutsceneMemory(None, "g")
+    p.input_watch = w
+    for _ in range(6):
+        p.step()
+    assert sent == []                             # mientras crece no se traduce ningún trozo
+    _time.sleep(1.0)
+    p.step()
+    assert len(sent) == 1 and sent[0].startswith(text)   # entera, una vez terminada, y una sola vez

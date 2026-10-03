@@ -206,6 +206,9 @@ class StepResult:
 
 
 # Números sueltos ("3 keys") cambian el sentido; un dígito dentro de una palabra ("Ga1lery") es ruido del OCR
+GROW_QUIET = 0.9   # s sin crecer para dar por terminada una frase que se estaba escribiendo
+NEW_QUIET = 0.5    # s que tiene que llevar una frase nueva en pantalla (texto que pasa solo) antes de traducirla
+QUIET_INPUT = 2.5  # s sin pulsar nada: el texto que se escribe ahora no lo ha pedido el jugador (cinemática)
 LIVE_EVERY = 1.2   # s: como mucho una traducción provisional así de a menudo por frase que se escribe
 _NUMBERS = re.compile(r"(?<![^\W\d_])\d+(?![^\W\d_])")
 
@@ -805,6 +808,8 @@ class TranslationPipeline:
         from .notifications import ToastRegions
 
         self._toasts = ToastRegions()             # avisos de Steam & co. (zonas que se ignoran un rato)
+        self._first_t: dict[str, float] = {}      # frase -> cuándo se vio por primera vez
+        self._grow_t: dict[str, float] = {}       # frase -> cuándo creció por última vez (texto que se escribe)
         self._live_at: dict[str, float] = {}     # principio de frase -> cuándo se tradujo en directo
         self._dense_until = 0.0                   # hasta cuándo se lee a resolución completa (mucho texto pequeño)
         self._style_memo: dict[str, tuple] = {}   # clave -> (firma, letra, fondo, alto) de la primera lectura
@@ -959,6 +964,46 @@ class TranslationPipeline:
                 out.append((it.key, it.rect, it.style))
                 have.add(it.key)
         return out
+
+    def _track_growth(self, keys: list[str], detected, now: float) -> set[str]:
+        """Frases que se están escribiendo ("Anoche me" → "Anoche me fui a" → "Anoche me fui a dormir"): mientras
+        sigan creciendo no se traducen (cada trozo sería otra traducción y se vería cambiar sin parar). Una frase
+        que creció se da por terminada cuando lleva GROW_QUIET s sin crecer; una que acaba de salir, cuando lleva
+        NEW_QUIET s (aún podría seguir escribiéndose). Solo con el texto que pasa solo (cinemáticas): en un diálogo
+        normal el jugador avanza cuando quiere y la traducción no espera."""
+        from ..fan.pack import normalize_key
+
+        unattended = self._unattended(now)
+        prev = getattr(self, "_grow_prev", [])
+        out: set[str] = set()
+        cur = []
+        for k, (_, rect, _st) in zip(keys, detected):
+            nk = normalize_key(_MARKER.sub(" ", plain_text(k)))
+            self._first_t.setdefault(nk, now)
+            for pk, prect in prev:
+                if pk == nk or _rect_overlap(prect, rect) < 0.3:
+                    continue
+                if len(nk) > len(pk) and nk.startswith(pk[: max(1, len(pk) - 2)]):
+                    self._grow_t[nk] = now   # es la de antes con más letras
+                    break
+            if unattended and (now - self._grow_t.get(nk, -99.0) < GROW_QUIET
+                               or now - self._first_t[nk] < NEW_QUIET):
+                out.add(k)
+            cur.append((nk, rect))
+        self._grow_prev = cur
+        if len(self._first_t) > 600:
+            self._first_t = {k: t for k, t in self._first_t.items() if now - t < 60}
+            self._grow_t = {k: t for k, t in self._grow_t.items() if now - t < 60}
+        return out
+
+    def _unattended(self, now: float) -> bool:
+        """¿Está pasando el texto solo? (cinemática: nadie ha pulsado nada en un rato). Solo se sabe si se vigilan
+        las pulsaciones (Windows)."""
+        watch = self.input_watch
+        if watch is None or not getattr(watch, "available", False):
+            return False
+        return not watch.pressed_since(now - QUIET_INPUT) or (self.cutscenes is not None
+                                                               and self.cutscenes.auto_running())
 
     def _stable_style(self, keys: list[str], detected) -> None:
         """La misma frase, siempre con el mismo aspecto (colores, tamaño y, por tanto, la misma letra): de una
@@ -1325,10 +1370,13 @@ class TranslationPipeline:
             self._translations.update(self.service.cached(unknown))
         self._recall(keys)
         now = time.monotonic()
+        growing = self._track_growth(keys, detected, now)
         to_translate = []
         for k in dict.fromkeys(keys):
             if k in self._translations or k in self._recalled:
                 continue
+            if k in growing:
+                continue  # la frase aún se está escribiendo (o acaba de crecer): se espera a que termine
             similar = self._similar_translation(k)
             if similar is not None:  # el OCR leyó casi lo mismo ("Contlnue"): misma traducción, sin esperar
                 self._translations[k] = similar
@@ -1363,8 +1411,7 @@ class TranslationPipeline:
             result.notice = (f"{self.service.translator.label.split(' (')[0]} ha limitado las peticiones: "
                              "usando el traductor local unos minutos")
         fresh = [k for k in keys if k not in self._recalled and k not in edge]
-        if (self.cutscenes is not None and self.input_watch is not None
-                and getattr(self.input_watch, "available", False) and self.cutscenes.auto_running()):
+        if self.cutscenes is not None and self._unattended(now):
             # Cinemática (las frases pasan solas): no se traduce cada trozo mientras se escribe (no da tiempo y
             # solo se vería cambiar). Se traduce la frase entera; si no llega, se repasa luego y la próxima vez
             # sale traducida desde el principio.
