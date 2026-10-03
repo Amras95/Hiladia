@@ -7,6 +7,7 @@ from collections import deque
 from dataclasses import dataclass
 
 from ..glossary import GlossaryView, TermProtector
+from ..glossary.protect import strip_highlights
 from .cache import TranslationCache
 from .engines import Translator, TranslationError
 
@@ -191,6 +192,8 @@ class TranslationService:
         xml = bool(getattr(engine, "supports_xml_keep", False))
         prepared = [prot.prepare(t, xml=xml) if (prot or xml) else None for t in missing]
         to_send = [p.text if p else t for p, t in zip(prepared, missing)]
+        if not xml:  # las marcas de resaltado ({palabra}) solo las entiende un traductor con XML (DeepL)
+            to_send = [strip_highlights(t) for t in to_send]
         translated = self._call(engine, to_send)
 
         pairs: dict[str, str] = {}

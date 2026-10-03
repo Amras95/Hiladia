@@ -23,8 +23,15 @@ _KEY_MARK = re.compile(r"\[([A-Z0-9*]{1,2})\]")  # icono de tecla dentro de la f
 
 
 def _keep_keys(xml_text: str) -> str:
-    """Los iconos de tecla tampoco se traducen ni se pierden (DeepL)."""
-    return _KEY_MARK.sub(lambda m: f"<keep>{m.group()}</keep>", xml_text)
+    """Los iconos de tecla tampoco se traducen ni se pierden (DeepL), y las palabras {resaltadas} van como
+    <hl>…</hl>: DeepL pone la marca alrededor de su traducción (para pintarla del mismo color)."""
+    out = _KEY_MARK.sub(lambda m: f"<keep>{m.group()}</keep>", xml_text)
+    return out.replace("{", "<hl>").replace("}", "</hl>") if out.count("{") == out.count("}") else out
+
+
+def strip_highlights(text: str) -> str:
+    """Sin las marcas de resaltado (para traductores que no entienden marcas)."""
+    return text.replace("{", "").replace("}", "")
 
 
 def _boundary_pattern(term: str) -> str:
@@ -44,6 +51,8 @@ class Prepared:
     def restore(self, translated: str) -> str | None:
         if self.xml:
             out = re.sub(r"</?keep>", "", translated)
+            out = re.sub(r"<hl>\s*", "{", re.sub(r"\s*</hl>", "}", out))
+            out = out.replace("{}", "")
             return html.unescape(out).strip()
         out = translated
         for token, final in self.mapping.items():

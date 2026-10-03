@@ -218,6 +218,13 @@ class SettingsDialog(QDialog):
         self.live_typing = QCheckBox("Traducir en directo el texto que se va escribiendo (con el traductor local)")
         self.live_typing.setChecked(t.live_typing)
         f.addRow(self.live_typing)
+        self.cutscenes = QCheckBox("Recordar las cinemáticas: las frases que pasan solas se guardan y, la próxima "
+                                   "vez, su traducción sale al instante")
+        self.cutscenes.setToolTip("Si el texto cambia sin que pulses ninguna tecla ni botón, se guarda un recorte "
+                                  "de cada frase en este ordenador (nunca se sube). Para saberlo solo se mira "
+                                  "CUÁNDO se pulsa algo, nunca qué tecla.")
+        self.cutscenes.setChecked(getattr(t, "remember_cutscenes", True))
+        f.addRow(self.cutscenes)
         self.pause_unfocused = QCheckBox("Pausar y ocultar las traducciones cuando cambio a otra ventana")
         self.pause_unfocused.setChecked(t.pause_when_unfocused)
         f.addRow(self.pause_unfocused)
@@ -623,6 +630,7 @@ class SettingsDialog(QDialog):
         t.fallback_local = self.fallback_local.isChecked()
         t.fast_first = self.fast_first.isChecked()
         t.live_typing = self.live_typing.isChecked()
+        t.remember_cutscenes = self.cutscenes.isChecked()
         t.pause_when_unfocused = self.pause_unfocused.isChecked()
         t.local_threads = self.local_threads.value()
         t.interval_ms = self.interval.value()

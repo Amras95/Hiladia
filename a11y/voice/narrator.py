@@ -24,7 +24,9 @@ _KEY_MARK = re.compile(r"\s*\[([A-Za-z0-9*]{1,2})\]\s*")  # icono de tecla dentr
 
 def speakable(text: str) -> str:
     """«Pulsa [Q] para…» se lee «Pulsa Q para…» (sin corchetes; sin nada si no se sabe la tecla)."""
-    return _KEY_MARK.sub(lambda m: f" {m.group(1)} " if m.group(1) != "*" else " ", text).strip()
+    text = text.replace("{", "").replace("}", "")   # palabras resaltadas: se leen igual
+    return re.sub(r"\s+([,.;:!?])", r"\1", _KEY_MARK.sub(
+        lambda m: f" {m.group(1)} " if m.group(1) != "*" else " ", text)).strip()
 
 
 STABLE = 0.7           # s que la traducción tiene que estar quieta antes de leerla

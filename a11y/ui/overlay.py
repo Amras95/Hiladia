@@ -40,6 +40,12 @@ TRACK_TRUST = 0.35       # s: tras moverlo el rastreador, su posición vale más
 MOVED_REACH = 6.0         # un texto que se desplaza hasta 6 alturas de línea sigue siendo el mismo
 TRACKED_PERSIST = 0.45    # s: si el rastreador deja de verlo y el OCR tampoco lo lee, se quita
 _KEY_MARK = re.compile(r"\[([A-Za-z0-9*]{1,2})\]")  # icono de tecla dentro de la frase ("[Q]")
+_INLINE_MARK = re.compile(r"\[[A-Za-z0-9*]{1,2}\]|[{}]")   # iconos y principio/fin de palabras resaltadas
+
+
+def _plain(text: str) -> str:
+    """Sin las marcas de palabras resaltadas ({…})."""
+    return text.replace("{", "").replace("}", "")
 SMOOTH = [True]           # Ajustes → «Transiciones suaves» (lista para poder cambiarlo en caliente)
 
 
@@ -574,9 +580,9 @@ class PanelOverlay(OverlayBase):
         fm_main, fm_orig = QFontMetrics(f_main), QFontMetrics(f_orig)
         blocks = []
         for e in entries:
-            tr = e.item.translation or ""
+            tr = _plain(e.item.translation or "")
             h_tr = fm_main.boundingRect(QRect(0, 0, w, 100000), Qt.TextWordWrap, tr).height()
-            h_or = (fm_orig.boundingRect(QRect(0, 0, w, 100000), Qt.TextWordWrap, e.item.original).height()
+            h_or = (fm_orig.boundingRect(QRect(0, 0, w, 100000), Qt.TextWordWrap, _plain(e.item.original)).height()
                     if self.cfg.show_original else 0)
             blocks.append((e, h_or, h_tr))
         gap = 10
@@ -598,11 +604,11 @@ class PanelOverlay(OverlayBase):
             if h_or:
                 p.setFont(f_orig)
                 p.setPen(orig_color)
-                p.drawText(QRect(pad, y, w, h_or), Qt.TextWordWrap, e.item.original)
+                p.drawText(QRect(pad, y, w, h_or), Qt.TextWordWrap, _plain(e.item.original))
                 y += h_or + 4
             p.setFont(f_main)
             p.setPen(text_color)
-            p.drawText(QRect(pad, y, w, h_tr), Qt.TextWordWrap, e.item.translation or "")
+            p.drawText(QRect(pad, y, w, h_tr), Qt.TextWordWrap, _plain(e.item.translation or ""))
             y += h_tr + gap
         self._paint_test(p)
         p.end()
@@ -826,9 +832,11 @@ class InplaceOverlay(OverlayBase):
             fg = QColor(self.cfg.text_color)
             start_px = max(11, int(self.cfg.font_size * 96 / 72))
 
-        if st is not None and getattr(st, "inline_imgs", None) and self.cfg.match_game_style:
+        if st is not None and self.cfg.match_game_style and (
+                getattr(st, "inline_imgs", None) or (getattr(st, "highlights", None) and "{" in text)):
             self._paint_inline(p, box, text, st, start_px, bg, fg, right_limit, dpr)
             return
+        text = _plain(text)
         width = int(max(box.width(), 60))
         single = st is not None and st.lines <= 1 and "\n" not in text
         if single:
@@ -877,61 +885,74 @@ class InplaceOverlay(OverlayBase):
 
     # ------------------------------------------------- iconos de tecla dentro de la frase
     @staticmethod
-    def _inline_tokens(text: str, n_icons: int) -> list[tuple[str, object]]:
-        """Palabras e iconos en orden: «usar [Q] y» -> "usar ", icono 0, " ", "y"."""
-        parts: list[tuple[str, object]] = []
+    def _inline_tokens(text: str, n_icons: int) -> list[tuple]:
+        """Palabras e iconos en orden, con el tramo resaltado al que pertenece cada palabra (-1 = ninguno):
+        «usar [Q] y {sigue}» -> ("t","usar ",-1), ("i",0,-1), ("t"," ",-1), ("t","y ",-1), ("t","sigue",0)."""
+        parts: list[tuple] = []
         pos = idx = 0
-        for m in _KEY_MARK.finditer(text):
-            if idx >= n_icons:
-                break
+        span, spans = -1, 0
+        for m in _INLINE_MARK.finditer(text):
+            tok = m.group()
+            if tok.startswith("[") and idx >= n_icons:
+                continue  # marcador de más (o sin imagen del icono): se queda como texto
             if m.start() > pos:
-                parts.append(("t", text[pos:m.start()]))
-            parts.append(("i", idx))
-            idx, pos = idx + 1, m.end()
-        if pos < len(text):
-            parts.append(("t", text[pos:]))
-        while idx < n_icons:  # el traductor perdió el marcador: el icono, al final
-            parts += [("t", " "), ("i", idx)]
-            idx += 1
-        tokens: list[tuple[str, object]] = []
-        for kind, v in parts:
-            if kind == "i":
-                tokens.append((kind, v))
+                parts.append(("t", text[pos:m.start()], span))
+            if tok == "{":
+                span, spans = spans, spans + 1
+            elif tok == "}":
+                span = -1
             else:
-                tokens += [("t", w) for w in re.findall(r"\S+\s*|\s+", v)]
+                parts.append(("i", idx, span))
+                idx += 1
+            pos = m.end()
+        if pos < len(text):
+            parts.append(("t", text[pos:], span))
+        while idx < n_icons:  # el traductor perdió el marcador: el icono, al final
+            parts += [("t", " ", -1), ("i", idx, -1)]
+            idx += 1
+        tokens: list[tuple] = []
+        for kind, v, hl in parts:
+            if kind == "i":
+                tokens.append((kind, v, hl))
+            else:
+                tokens += [("t", w, hl) for w in re.findall(r"\S+\s*|\s+", v)]
         return tokens
 
     def _inline_layout(self, tokens, imgs, px: int, width: float, icon_h: float):
         font = self._font_px(px)
         fm = QFontMetrics(font)
-        ih = min(icon_h, fm.height() * 1.1)
+        ih = min(icon_h, fm.height() * 1.1) if icon_h else fm.height()
         lines: list[list] = [[]]
         x = 0.0
-        for kind, v in tokens:
+        for kind, v, hl in tokens:
             if kind == "i":
                 arr = imgs[v]
                 w = ih * arr.shape[1] / max(1, arr.shape[0])
             else:
                 w = fm.horizontalAdvance(v)
-            if lines[-1] and x + w > width and not (kind == "t" and not v.strip()):
+            # una palabra no se separa de lo que lleva pegado ("{información}," -> "información" + ",")
+            glued = kind == "t" and lines[-1] and lines[-1][-1][0] == "t" and not lines[-1][-1][1][-1:].isspace()
+            if lines[-1] and x + w > width and not (kind == "t" and not v.strip()) and not glued:
                 lines.append([])
                 x = 0.0
             if not lines[-1] and kind == "t" and not v.strip():
                 continue  # sin espacios al principio de la línea
-            lines[-1].append((kind, v, w))
+            lines[-1].append((kind, v, w, hl))
             x += w
         widest = max((sum(t[2] for t in ln) for ln in lines), default=0.0)
         return font, fm, ih, lines, widest
 
     def _paint_inline(self, p: QPainter, box: QRectF, text: str, st, start_px: int, bg: QColor, fg: QColor,
                       right_limit: float, dpr: float) -> None:
-        """Frase con iconos de tecla dentro ("Pulsa [Q] para…"): una sola letra para toda la frase y los
-        iconos dibujados en su sitio dentro de la traducción."""
-        imgs = st.inline_imgs
+        """Frase con iconos de tecla dentro ("Pulsa [Q] para…") o con palabras de otro color: una sola letra para
+        toda la frase, los iconos dibujados en su sitio dentro de la traducción y las palabras {resaltadas} con
+        su color."""
+        imgs = list(getattr(st, "inline_imgs", None) or [])
         tokens = self._inline_tokens(text, len(imgs))
+        colors = [QColor(*c) for c in (getattr(st, "highlights", None) or [])]
         single = st.lines <= 1
         width = max(box.width(), right_limit - box.x()) if single else max(box.width(), 60.0)
-        icon_h = max(r[3] for r in st.inline_rects) / dpr
+        icon_h = max(r[3] for r in st.inline_rects) / dpr if imgs and st.inline_rects else 0.0
         min_px = max(9, int(start_px * 0.65))
         chosen = None
         for px in range(int(start_px), min_px - 1, -1):
@@ -962,7 +983,7 @@ class InplaceOverlay(OverlayBase):
         for n, line in enumerate(lines):
             base = top + n * fm.lineSpacing() + fm.ascent()
             x = box.x()
-            for kind, v, w in line:
+            for kind, v, w, hl in line:
                 if left <= 0:
                     return
                 if kind == "i":
@@ -974,7 +995,7 @@ class InplaceOverlay(OverlayBase):
                     piece = v[:left]
                     p.setPen(shadow)
                     p.drawText(QPointF(x + off, base + off), piece)
-                    p.setPen(fg)
+                    p.setPen(colors[min(hl, len(colors) - 1)] if hl >= 0 and colors else fg)
                     p.drawText(QPointF(x, base), piece)
                     left -= len(v)
                 x += w

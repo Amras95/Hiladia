@@ -91,6 +91,7 @@ class MainWindow(QMainWindow):
         self._warnings: dict[str, str] = {}
         self.tracker = None
         self.font_matcher = None
+        self.input_watch = None   # ¿pulsa el jugador algo? (para reconocer las cinemáticas)
         self.narrator = None
         self.speakers = None
         self._retiring: list = []   # hilos que se están cerrando solos tras «Detener»
@@ -446,6 +447,12 @@ class MainWindow(QMainWindow):
         ocfg = self.cfg.overlay
         make_plates = ocfg.mode == "inplace" and ocfg.match_game_style and ocfg.natural_background
         speech = True  # anotar diálogos y personajes (barato); la lectura solo si está activada
+        cine_game = self.cfg.glossary.game if getattr(tcfg, "remember_cutscenes", True) else None
+        if cine_game and self.input_watch is None:
+            from ..platform.input_watch import InputWatcher
+
+            self.input_watch = InputWatcher().start()
+        watcher = self.input_watch
 
         def build(progress) -> TranslationPipeline:
             grabber = Grabber(source, scfg.capture_method, scfg.region)
@@ -503,6 +510,11 @@ class MainWindow(QMainWindow):
             pipeline.track_templates = ocfg.mode == "inplace" and (ocfg.track_motion or make_plates)
             pipeline.speech = speech
             pipeline.game_title = title
+            if cine_game:
+                from ..layers.cutscene import CutsceneMemory
+
+                pipeline.cutscenes = CutsceneMemory(app_data_dir() / "cinematicas", cine_game)
+                pipeline.input_watch = watcher
             if live_note:
                 pipeline.live_note = ("Traducción en directo no disponible: " + live_note +
                                       ". El texto se traducirá cuando termine de escribirse.")
@@ -642,6 +654,9 @@ class MainWindow(QMainWindow):
             self.font_matcher = None
         if self.narrator is not None:
             self.narrator.stop()
+        if self.input_watch is not None:
+            self.input_watch.close()
+            self.input_watch = None
         w, self.worker = self.worker, None
         if w is not None:
             w.stop()

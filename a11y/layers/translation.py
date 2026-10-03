@@ -51,6 +51,8 @@ class TextStyle:
     inline_imgs: list = field(default_factory=list, compare=False, repr=False)
     # "Foto" del texto para el rastreador, de la misma imagen que leyó el OCR (grises, a su escala)
     track_tpl: object = field(default=None, compare=False, repr=False)
+    # Colores (RGB) de los tramos {resaltados} de la frase: palabras clave en otro color
+    highlights: list = field(default_factory=list, compare=False, repr=False)
 
     def contrast(self) -> float:
         """Contraste WCAG entre letras y fondo (1 = invisible, 21 = negro sobre blanco)."""
@@ -259,8 +261,8 @@ def _locate_keycap(img: np.ndarray, x: float, y: float, w: float, h: float) -> t
     bh = yb - ya
     if bh < 6:
         return None
-    a = max(0, int(x - 1.8 * bh))
-    b = min(W, int(x + min(w * 0.6, 1.8 * bh)))
+    a = max(0, int(x - 3.0 * bh))
+    b = min(W, int(x + min(w * 0.6, 2.8 * bh)))
     if b - a < 8:
         return None
     band = img[ya:yb].astype(np.float32)
@@ -272,11 +274,16 @@ def _locate_keycap(img: np.ndarray, x: float, y: float, w: float, h: float) -> t
     g = band[:, a:b]
     med = np.median(g, axis=0)
     uni = (np.abs(g - med[None, :]) <= 40).mean(axis=0)
-    cand = (uni >= 0.55) & (np.abs(med - ref) > 60)
+    nonbg = (np.abs(g - ref) > 60).mean(axis=0)
+    # columnas de la tecla: de un color distinto del fondo del texto (o casi todo "no fondo": teclas anchas
+    # con su nombre escrito, como "Space")
+    cand = ((uni >= 0.55) & (np.abs(med - ref) > 60)) | (nonbg >= 0.65)
     runs, start, holes = [], None, 0
     for i in range(len(cand) + 1):
         on = i < len(cand) and bool(cand[i])
-        if on and start is not None and abs(float(med[i]) - float(med[i - 1 - holes])) > 40:
+        prev = i - 1 - holes
+        if (on and start is not None and uni[i] >= 0.55 and uni[prev] >= 0.55
+                and abs(float(med[i]) - float(med[prev])) > 40):
             runs.append((start, i - holes))       # cambia de color: otro bloque
             start, holes = i, 0
         elif on:
@@ -291,16 +298,19 @@ def _locate_keycap(img: np.ndarray, x: float, y: float, w: float, h: float) -> t
     best = None
     for r0, r1 in runs:
         width = r1 - r0
-        if not 0.4 * bh <= width <= 1.7 * bh or (r0 == 0 and a > 0):
+        if not 0.4 * bh <= width <= 2.8 * bh or (r0 == 0 and a > 0):
             continue  # demasiado estrecho/ancho, o sigue más allá de lo mirado (no es un bloque suelto)
         right = a + r1
-        if not x - 0.9 * bh <= right <= x + 1.2 * bh:
+        if not x - 0.9 * bh <= right <= x + 2.6 * bh:
             continue
         if best is None or abs(right - x) < abs(best[1] - x):
             best = (a + r0, right)
-    if best is None or not _is_keycap(img, best[0], best[1], y, h):
+    if best is None:
         return None
     left, right = best
+    iy, ih = _keycap_rows(img, left, right, y, h)
+    if not (_is_keycap(img, left, right, y, h) or _is_keycap(img, left, right, iy, ih)):
+        return None
     # el texto empieza tras el hueco que sigue al icono
     ink = (np.abs(band[:, int(right):min(W, int(right + 1.2 * bh))] - ref) > 40).mean(axis=0) > 0.04
     tstart = right + 2
@@ -330,17 +340,18 @@ def _is_keycap(img: np.ndarray, x0: float, x1: float, y: float, h: float) -> boo
     gray = img[ya:yb].astype(np.float32)
     gray = gray.mean(axis=2) if gray.ndim == 3 else gray
     bh = yb - ya
-    if not 0.4 * bh <= b - a <= 1.6 * bh:
+    if not 0.4 * bh <= b - a <= 2.8 * bh:   # hasta teclas anchas ("Space", "Enter")
         return False
     gap = gray[:, b:min(W, b + max(2, int(0.3 * bh)))]
     if gap.size == 0:
         return False
     ref = float(np.median(gap))                        # el fondo del texto (el del hueco tras el icono)
     block = gray[:, a:b]
-    if float((np.abs(block - ref) > 40).mean()) < 0.35:
+    off = np.abs(block - ref) > 40
+    if float(off.mean()) < 0.35:
         return False                                   # no hay un bloque relleno: son letras o nada
-    med = float(np.median(block))
-    if float((np.abs(block - med) <= 40).mean()) < 0.6:
+    med = float(np.median(block[off]))                 # el color de la tecla (no el de su letra ni el fondo)
+    if float((np.abs(block - med) <= 40).mean()) < 0.45:
         return False                                   # dos colores mezclados: borde de un botón y lo de fuera
     left = gray[:, max(0, a - max(3, int(0.25 * bh))):max(0, a - 1)]
     if left.size and abs(float(np.median(left)) - med) <= 40:
@@ -370,11 +381,14 @@ def _find_keycap(img: np.ndarray, x0: float, x1: float, y: float, h: float) -> t
     if best is None:
         return None
     left, right = a + best[0], a + best[1]
-    return (float(left), float(right)) if _is_keycap(img, left, right, y, h) else None
+    # el icono suele ser más bajo (o más alto) que la línea: se comprueba con su alto real
+    iy, ih = _keycap_rows(img, left, right, y, h)
+    ok = _is_keycap(img, left, right, iy, ih) or _is_keycap(img, left, right, y, h)
+    return (float(left), float(right)) if ok else None
 
 
 def _keycap_rows(img: np.ndarray, left: float, right: float, y: float, h: float) -> tuple[float, float]:
-    """Alto real del icono (suele ser más alto que las letras de la frase): (arriba, alto)."""
+    """Alto real del icono (suele ser más bajo o más alto que las letras de la línea): (arriba, alto)."""
     H, W = img.shape[:2]
     a, b = max(0, int(left)), min(W, int(right))
     y0, y1 = max(0, int(y - 0.6 * h)), min(H, int(y + 1.6 * h))
@@ -382,18 +396,24 @@ def _keycap_rows(img: np.ndarray, left: float, right: float, y: float, h: float)
         return y, h
     g = img[y0:y1, a:b].astype(np.float32)
     g = g.mean(axis=2) if g.ndim == 3 else g
-    mid = g[int(y - y0):int(y - y0 + h)]
-    color = float(np.median(mid)) if mid.size else float(np.median(g))
-    rows = (np.abs(g - color) <= 40).mean(axis=1) >= 0.5
-    c = int(y - y0 + h / 2)
-    if not 0 <= c < len(rows) or not rows[c]:
+    mid = g[max(0, int(y - y0)):int(y - y0 + h)]
+    bg = float(np.median(img[max(0, int(y)):int(y + h), min(W - 1, b):min(W, b + 4)].astype(np.float32)))
+    ink = mid[np.abs(mid - bg) > 40] if mid.size else mid
+    if ink.size == 0:
         return y, h
-    top = bot = c
-    while top > 0 and rows[top - 1]:
-        top -= 1
-    while bot < len(rows) - 1 and rows[bot + 1]:
-        bot += 1
-    return float(y0 + top), float(bot - top + 1)
+    color = float(np.median(ink))                       # el color del icono (no el del fondo)
+    rows = (np.abs(g - color) <= 40).mean(axis=1) >= 0.5
+    best, start = None, None
+    for i, on in enumerate(list(rows) + [False]):       # la franja más larga de filas del color del icono
+        if on and start is None:
+            start = i
+        elif not on and start is not None:
+            if best is None or i - start > best[1] - best[0]:
+                best = (start, i)
+            start = None
+    if best is None or best[1] - best[0] < 0.3 * h:
+        return y, h
+    return float(y0 + best[0]), float(best[1] - best[0])
 
 
 _CHEVRONS = " <>‹›«»"
@@ -439,6 +459,18 @@ def _strip_chevrons(line, img: np.ndarray | None = None):
 
 _LEAD_KEY = re.compile(r"^([A-Z0-9])\s+(\S.*)$")
 _TAIL_KEY = re.compile(r"^(.*\S)\s+([A-Z0-9])$")
+
+
+def _read_key(img: np.ndarray, left: float, right: float, y: float, h: float) -> str:
+    """Letra de la tecla del icono ("Q"), o "*" si no se distingue."""
+    from .keycaps import key_letter
+
+    iy, ih = _keycap_rows(img, left, right, y, h)
+    crop = img[max(0, int(iy)):int(iy + ih), max(0, int(left)):int(right)]
+    try:
+        return key_letter(crop) or "*"
+    except Exception:
+        return "*"
 
 
 def join_inline_icons(img: np.ndarray, lines: list) -> list:
@@ -497,8 +529,11 @@ def join_inline_icons(img: np.ndarray, lines: list) -> list:
                 if icon is None:
                     continue
                 y0, y1 = min(a.y, b.y), max(a.y + a.h, b.y + b.h)
+                if letter == "*":
+                    letter = _read_key(img, icon[0], icon[1], y0, y1 - y0)
                 iy, ih = _keycap_rows(img, icon[0], icon[1], y0, y1 - y0)
                 a.icons = list(a.icons) + [(icon[0], iy, icon[1] - icon[0], ih)] + list(b.icons)
+                a.highlights = list(a.highlights) + list(b.highlights)
                 a.text = f"{a_text} [{letter}] {b_text}"
                 x1 = max(a.x + a.w, b.x + b.w)
                 a.y, a.w, a.h = y0, x1 - a.x, y1 - y0
@@ -511,9 +546,159 @@ def join_inline_icons(img: np.ndarray, lines: list) -> list:
     return out
 
 
-def _plate_still_valid(plate: np.ndarray, prect: tuple, frame: Frame) -> bool:
-    """¿Sigue el fondo como cuando se copió? En los menús el botón cambia al seleccionarlo, se ilumina o termina
-    de aparecer con un fundido: si no se vuelve a copiar, se vería un recuadro con el fondo de antes."""
+def _punct_blob(img: np.ndarray, x0: float, x1: float, y: float, h: float) -> tuple[str, float] | None:
+    """Signo suelto justo después de un icono (", " o "."), que el OCR no suele leer: (signo, dónde acaba)."""
+    H, W = img.shape[:2]
+    ya, yb = max(0, int(y)), min(H, int(y + h * 1.25))
+    a, b = max(0, int(x0)), min(W, int(x1))
+    if b - a < 2 or yb - ya < 4:
+        return None
+    g = img[ya:yb, a:b].astype(np.float32)
+    g = g.mean(axis=2) if g.ndim == 3 else g
+    ink = np.abs(g - float(np.median(g))) > 60
+    cols = np.where(ink.any(axis=0))[0]
+    rows = np.where(ink.any(axis=1))[0]
+    if cols.size == 0 or cols[-1] - cols[0] > 0.45 * h or rows[0] < 0.45 * h:
+        return None  # nada, o algo más grande que un signo (otra palabra), o no está abajo
+    tall = rows[-1] - rows[0] + 1
+    sign = "," if tall > 1.4 * (cols[-1] - cols[0] + 1) or rows[-1] > 0.95 * h else "."
+    return sign, float(a + cols[-1] + 1)
+
+
+def attach_edge_icons(img: np.ndarray, lines: list) -> list:
+    """Iconos de tecla al final de una línea de diálogo ("…we've gathered with [Q],"): se añaden a la frase (con
+    el signo que los sigue) para traducirla entera y que el icono no se quede suelto ni se borre sin más."""
+    out = list(lines)
+    for a in list(out):
+        if a not in out:
+            continue  # ya se unió a otra línea
+        t = a.text.strip()
+        if is_label(t) or len(t.split()) < 2:
+            continue  # botones ("Options"), no frases
+        h = max(1.0, a.h)
+        x1 = a.x + a.w
+        if any(o is not a and len(o.text.strip()) > 2 and x1 - 0.2 * h <= o.x <= x1 + 2.2 * h
+               and min(o.y + o.h, a.y + a.h) - max(o.y, a.y) > 0.5 * h for o in out):
+            continue  # sigue otro trozo de frase: eso ya lo une join_inline_icons
+        found = _find_keycap(img, x1 + 1, x1 + 2.2 * h, a.y, a.h)
+        if found is None:
+            continue
+        left, right = found
+        tiny = [o for o in out if o is not a and len(o.text.strip()) <= 2 and left - 0.2 * h <= o.x <= right + 0.8 * h
+                and min(o.y + o.h, a.y + a.h) - max(o.y, a.y) > 0.4 * h]
+        letter = next((o.text.strip().upper() for o in tiny if o.text.strip().isalnum() and o.x < right), None) \
+            or _read_key(img, left, right, a.y, a.h)
+        punct = next((o.text.strip() for o in tiny if o.text.strip() and not o.text.strip().isalnum()
+                      and o.x >= right - 2), "")
+        end = right
+        if punct:
+            end = max(o.x + o.w for o in tiny if o.text.strip() == punct)
+        else:
+            blob = _punct_blob(img, right + 1, right + 0.8 * h, a.y, a.h)
+            if blob is not None:
+                punct, end = blob
+        iy, ih = _keycap_rows(img, left, right, a.y, a.h)
+        a.icons = list(a.icons) + [(left, iy, right - left, ih)]
+        a.text = f"{t} [{letter}]{punct}"
+        a.w = max(a.w, end - a.x)
+        for o in tiny:
+            out.remove(o)
+    return out
+
+
+_MARKER = re.compile(r"\[[A-Za-z0-9*]{1,2}\]")
+
+
+def plain_text(text: str) -> str:
+    """El texto sin las marcas internas: {resaltado} -> resaltado (los iconos «[Q]» se quedan)."""
+    return text.replace("{", "").replace("}", "")
+
+
+def _word_segments(ink_cols: np.ndarray, min_gap: int) -> list[list[int]]:
+    """Trozos de tinta separados por huecos de al menos `min_gap` columnas: [inicio, fin)."""
+    segs, start, gap = [], None, 0
+    for i, on in enumerate(list(ink_cols) + [False] * (min_gap + 1)):
+        if on:
+            if start is None:
+                start = i
+            gap = 0
+        elif start is not None:
+            gap += 1
+            if gap >= min_gap:
+                segs.append([start, i - gap + 1])
+                start, gap = None, 0
+    return segs
+
+
+def mark_highlights(img: np.ndarray, line):
+    """Palabras de otro color en una frase ("…the information we've gathered…", con "information" en naranja):
+    se marcan entre {llaves} y se guarda su color, para que la traducción (DeepL conserva las marcas) las
+    pinte igual. Si no se puede saber qué palabra es cuál, la frase se deja como estaba."""
+    tokens = line.text.split()
+    words = [i for i, t in enumerate(tokens) if not _MARKER.fullmatch(t.rstrip(",.;:!?"))]
+    if len(words) < 3 or "{" in line.text:
+        return line
+    H, W = img.shape[:2]
+    ya, yb = max(0, int(line.y)), min(H, int(line.y + line.h))
+    xa, xb = max(0, int(line.x)), min(W, int(line.x + line.w))
+    if yb - ya < 6 or xb - xa < 20:
+        return line
+    band = img[ya:yb, xa:xb, :3].astype(np.float32)
+    bg = np.median(band.reshape(-1, 3), axis=0)
+    ink = np.linalg.norm(band - bg, axis=2) > 70
+    for ix, iy, iw, ih in line.icons:   # los iconos de tecla no son palabras
+        ink[:, max(0, int(ix) - xa - 1):max(0, int(ix + iw) - xa + 1)] = False
+    h = yb - ya
+    segs = _word_segments(ink.mean(axis=0) > 0.02, max(3, int(0.17 * h)))
+    # signos sueltos (la coma tras un icono): no son palabras
+    segs = [s for s in segs if s[1] - s[0] >= 0.3 * h or ink[: int(0.5 * h), s[0]:s[1]].any()]
+    while len(segs) > len(words):   # una palabra partida (letras muy separadas): se unen los huecos más estrechos
+        k = min(range(len(segs) - 1), key=lambda i: segs[i + 1][0] - segs[i][1])
+        segs[k:k + 2] = [[segs[k][0], segs[k + 1][1]]]
+    if len(segs) != len(words):
+        return line
+    colors = []
+    for s0, s1 in segs:
+        px = band[:, s0:s1][ink[:, s0:s1]]
+        colors.append(np.median(px, axis=0) if px.size else bg)
+    allpx = band[ink]
+    if allpx.size == 0:
+        return line
+    main = np.median(allpx, axis=0)
+    hot = [float(np.linalg.norm(c - main)) > 70 for c in colors]
+    if not any(hot) or all(hot):
+        return line
+    out, spans, open_c = [], [], None
+    by_token = dict(zip(words, zip(hot, colors)))
+    for i, tok in enumerate(tokens):
+        h_c = by_token.get(i)
+        if h_c is not None and h_c[0]:
+            if open_c is None or float(np.linalg.norm(h_c[1] - open_c)) > 50:
+                if open_c is not None:
+                    out[-1] += "}"
+                tok, open_c = "{" + tok, h_c[1]
+                spans.append(tuple(int(v) for v in h_c[1][::-1]))   # BGR -> RGB
+        elif open_c is not None:
+            out[-1] += "}"
+            open_c = None
+        out.append(tok)
+    if open_c is not None:
+        out[-1] += "}"
+    # la puntuación pegada a una palabra resaltada queda fuera de la marca: "{information,}" -> "{information},"
+    text = re.sub(r"([,.;:!?…]+)\}", r"}\1", " ".join(out))
+    line.text = text
+    line.highlights = list(line.highlights) + spans
+    return line
+
+
+def _plate_still_valid(plate: np.ndarray, prect: tuple, frame: Frame, alpha: np.ndarray | None = None) -> bool:
+    """¿Sigue valiendo el fondo limpio que se sacó antes?
+
+    - El fondo tiene que seguir igual: en los menús el botón cambia al seleccionarlo, se ilumina o termina de
+      aparecer con un fundido; si no se vuelve a sacar, se vería un recuadro con el fondo de antes.
+    - Y las letras del juego tienen que seguir donde se borraron (`alpha`): si han aparecido letras nuevas o se
+      han movido (texto que entra animándose), con el fondo de antes quedarían trocitos de las letras sin tapar.
+    """
     x, y = prect[0] - frame.left, prect[1] - frame.top
     h, w = plate.shape[:2]
     H, W = frame.image.shape[:2]
@@ -522,7 +707,32 @@ def _plate_still_valid(plate: np.ndarray, prect: tuple, frame: Frame) -> bool:
     cur = frame.image[y:y + h, x:x + w, :3]
     # la mediana ignora las letras (son minoría); si el resto ha cambiado, el fondo ya es otro
     diff = np.abs(cur[::2, ::2].astype(np.int16) - plate[::2, ::2].astype(np.int16)).max(axis=2)
-    return float(np.median(diff)) <= 6.0
+    if float(np.median(diff)) > 6.0:
+        return False
+    if alpha is not None and alpha.shape[:2] == plate.shape[:2]:
+        outside = alpha[::2, ::2] < 40          # lo que no se borró
+        ink = (diff > 45) & outside             # ... pero ahora tiene "tinta" (letras que no estaban ahí)
+        if int(ink.sum()) > max(6, int(0.002 * ink.size)):
+            return False
+    return True
+
+
+def _rect_overlap(a, b) -> float:
+    """Parte del rectángulo más pequeño que queda dentro del otro."""
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    iw = max(0, min(ax + aw, bx + bw) - max(ax, bx))
+    ih = max(0, min(ay + ah, by + bh) - max(ay, by))
+    small = min(aw * ah, bw * bh)
+    return iw * ih / small if small > 0 else 0.0
+
+
+def _style_from(d: dict) -> "TextStyle":
+    """Estilo guardado (memoria de cinemáticas) -> TextStyle."""
+    st = TextStyle(tuple(d.get("bg", (0, 0, 0))), tuple(d.get("fg", (255, 255, 255))), float(d.get("line_h", 30)),
+                   int(d.get("lines", 1)), str(d.get("sig", "")))
+    st.highlights = [tuple(c) for c in d.get("highlights", [])]
+    return st
 
 
 def changed_amount(prev: np.ndarray, cur: np.ndarray, cell: int = 16) -> float:
@@ -572,6 +782,9 @@ class TranslationPipeline:
         self.speech = False                      # anotar diálogos, personaje y bocas (lectura en voz alta)
         self.community = None                    # CommunityUploader: comparte lo traducido (si el jugador quiere)
         self.track_templates = False             # sacar la "foto" de cada texto para el rastreador
+        self.cutscenes = None                    # CutsceneMemory: frases de cinemáticas ya vistas
+        self.input_watch = None                  # InputWatcher: ¿ha pulsado el jugador algo?
+        self._cine_hits: dict = {}
         self._memory = None                      # LineMemory: frases de este juego vistas otras veces
         self._recalled: dict[str, tuple[str, float]] = {}  # trozo a medio escribir -> (traducción, progreso)
         self._mouths = None
@@ -663,7 +876,8 @@ class TranslationPipeline:
         if memory is not None:
             for k in stable:
                 memory.add(k)
-        return self.glossary.observe(stable)
+        # el glosario aprende de las palabras, sin las marcas de iconos ni de resaltado
+        return self.glossary.observe([_MARKER.sub(" ", plain_text(k)) for k in stable])
 
     def memory(self):
         """Frases de este juego ya vistas (de esta y de otras partidas)."""
@@ -741,6 +955,8 @@ class TranslationPipeline:
             line.bg, line.fg = st1.bg, st1.fg
         lines = [ln for ln in (_strip_chevrons(ln, img) for ln in lines) if ln.text.strip()]
         lines = join_inline_icons(img, lines)   # "Pulsa [Q] para…": la frase partida por el icono, entera
+        lines = attach_edge_icons(img, lines)   # "…con [Q]," al final de la línea
+        lines = [mark_highlights(img, ln) for ln in lines]   # palabras en otro color: {information}
         out = []
         for par in group_lines(lines, cjk=self.cjk):
             text = par.text
@@ -759,6 +975,14 @@ class TranslationPipeline:
                     left, right, tstart = found
                     icon_box = (left, y, right - left, ph)
                     if tstart > x:                       # el OCR metió el icono (o un trozo) en la caja
+                        if not had_key and tstart > x + 0.5 * ph:
+                            # ... y leyó lo que pone la tecla ("Spaco Details" con la tecla Espacio): fuera
+                            inside = (tstart - x) / max(1.0, pw) * len(clean)
+                            words, used = clean.split(), 0
+                            while len(words) > 1 and used + len(words[0]) <= inside + 1:
+                                used += len(words[0]) + 1
+                                words.pop(0)
+                            clean = " ".join(words)
                         pw, x = pw - (tstart - x), tstart
                 elif had_key:
                     # la letra de la tecla está en la caja pero el icono no se distingue: se deja fuera del parche
@@ -790,6 +1014,7 @@ class TranslationPipeline:
                 ix, iy, iw, ih = icon_box
                 style.icon_rect = (int(frame.left + ix / scale), int(frame.top + iy / scale),
                                    max(1, int(iw / scale)), max(1, int(ih / scale)))
+            style.highlights = [c for line in par.lines for c in line.highlights]
             if inline:
                 style.inline_rects = [(int(frame.left + ix / scale), int(frame.top + iy / scale),
                                        max(1, int(iw / scale)), max(1, int(ih / scale))) for ix, iy, iw, ih in inline]
@@ -840,6 +1065,13 @@ class TranslationPipeline:
                    and changed_amount(prev_step, cur) < self.cfg.change_threshold * 0.5)
         if self.speech:
             self._watch_mouths(frame)
+        cine_small = None
+        if self.cutscenes is not None and changed:
+            # Cinemática ya vista: la frase que empieza a salir se reconoce por su recorte (sin esperar al OCR)
+            cine_small = self._cine_gray(frame)
+            injected = self._cine_watch(frame, cine_small)
+            if injected is not None:
+                return injected
         pending = [it for it in self._last_items if it.translation is None and not it.stuck]
         if not changed and not pending:
             # Imagen quieta: no hace falta OCR, pero hay que seguir enviando lo que hay en pantalla;
@@ -871,6 +1103,7 @@ class TranslationPipeline:
             self._seen = {k: max(v + 1, self.cfg.stability_passes) for k, v in self._seen.items()}
 
         keys = self._reuse_moved([normalize(d[0]) for d in detected], detected)
+        cine_progress = self._cine_keys(keys, detected)
         if self.glossary is not None:
             result.learned = self._observe_stable(keys)
             if self.glossary.version != self._glossary_version:
@@ -938,6 +1171,10 @@ class TranslationPipeline:
         live = self._live_translations(fresh, now) if self.cfg.live_typing else {}
         items = []
         for k, (_, rect, style) in zip(keys, detected):
+            if k in cine_progress and k in self._translations:
+                # frase de una cinemática ya vista que se está escribiendo: su traducción, al ritmo del juego
+                items.append(TranslatedItem(k, k, self._translations[k], rect, style, progress=cine_progress[k]))
+                continue
             if k in self._recalled and k not in self._translations:
                 tr, progress = self._recalled[k]
                 items.append(TranslatedItem(k, k, tr, rect, style, progress=progress))
@@ -965,8 +1202,80 @@ class TranslationPipeline:
         for it in result.items:
             if it.translation and not it.live and it.progress is None:
                 self._recent[it.key] = (it.rect, it.style.lines if it.style else 1, tnow)
+        if self.cutscenes is not None and changed:
+            try:  # se aprende de las frases que pasan solas (cinemáticas) para la próxima vez
+                self.cutscenes.observe(result.items, cine_small if cine_small is not None else self._cine_gray(frame),
+                                       result.frame_rect, tnow, self.input_watch)
+                self.cutscenes.save()
+            except Exception:
+                log.debug("Memoria de cinemáticas: fallo al aprender", exc_info=True)
         self._last_items = result.items
         return result
+
+    # ------------------------------------------------------------ cinemáticas
+    def _cine_gray(self, frame: Frame) -> np.ndarray:
+        import cv2
+
+        from .cutscene import SCALE
+
+        gray = cv2.cvtColor(np.ascontiguousarray(frame.image[..., :3]), cv2.COLOR_BGR2GRAY)
+        return cv2.resize(gray, None, fx=SCALE, fy=SCALE, interpolation=cv2.INTER_AREA)
+
+    def _cine_watch(self, frame: Frame, small: np.ndarray) -> StepResult | None:
+        """Frases de cinemáticas recordadas que están saliendo ahora. Si alguna es nueva en pantalla, se pone ya
+        su traducción guardada (sin OCR; el OCR lo confirma en la siguiente pasada)."""
+        frame_rect = (frame.left, frame.top, frame.image.shape[1], frame.image.shape[0])
+        now = time.monotonic()
+        try:
+            hits = self.cutscenes.watch(small, frame_rect, now)
+        except Exception:
+            log.debug("Memoria de cinemáticas: fallo al buscar", exc_info=True)
+            return None
+        self._cine_hits = {h.key: h for h in hits}
+        if not hits:
+            return None
+        missing = [h.key for h in hits if h.key not in self._translations]
+        if missing:
+            self._translations.update(self.service.cached(missing))
+        shown = {it.key for it in self._last_items}
+        new = [h for h in hits if h.key not in shown and self._translations.get(h.key)]
+        if not new:
+            return None
+        items = [it for it in self._last_items if not any(_rect_overlap(it.rect, h.rect) > 0.3 for h in new)]
+        for h in new:
+            st = _style_from(h.style)
+            it = TranslatedItem(h.key, h.key, self._translations[h.key], tuple(h.rect), st, progress=h.progress,
+                                role="dialogue", dialog_id=h.key, started=now)
+            items.append(it)
+        if self.make_plates:
+            self._attach_plates(items, frame)
+        if self.track_templates:
+            self._attach_templates(items, frame)
+        self._last_items = items
+        return StepResult(items=items, changed=True, source_rect=frame.source_rect, live_note=self.live_note,
+                          capture_method=getattr(self.grabber, "using", ""), frame_rect=frame_rect,
+                          requests=self.service.stats.requests, improving=self.service.pending_upgrades)
+
+    def _cine_keys(self, keys: list[str], detected) -> dict[str, float | None]:
+        """Lo que lee el OCR de una frase de cinemática a medio escribir ("Well... we") es esa frase: misma clave
+        (la traducción no cambia ni parpadea) y el progreso por el tiempo que tardaba en escribirse."""
+        hits = getattr(self, "_cine_hits", None) or {}
+        out: dict[str, float | None] = {}
+        if not hits:
+            return out
+        from ..fan.pack import normalize_key
+
+        for n, (k, (_, rect, _st)) in enumerate(zip(keys, detected)):
+            for hk, h in hits.items():
+                if _rect_overlap(rect, h.rect) <= 0.3:
+                    continue
+                if k == hk:
+                    out[k] = h.progress
+                elif normalize_key(hk).startswith(normalize_key(k)) and len(normalize_key(k)) >= 3:
+                    keys[n] = hk
+                    out[hk] = h.progress if h.progress is not None else 0.97
+                break
+        return out
 
     def _reuse_moved(self, keys: list[str], detected) -> list[str]:
         """Un texto ya traducido que se desplaza no es un texto nuevo: si el OCR lo lee algo distinto mientras
@@ -1116,7 +1425,7 @@ class TranslationPipeline:
                     st.inline_imgs = []
             cached = self._plates.get(it.key)
             if (cached is not None and all(abs(a - b) <= 3 for a, b in zip(cached[0], region))
-                    and _plate_still_valid(cached[1], cached[2], frame)):
+                    and _plate_still_valid(cached[1], cached[2], frame, cached[4])):
                 _, plate, prect, bz, alpha = cached
             else:
                 local = (region[0] - frame.left, region[1] - frame.top, region[2], region[3])
@@ -1142,6 +1451,11 @@ class TranslationPipeline:
         self._plates = keep
 
     def close(self) -> None:
+        if self.cutscenes is not None:
+            try:
+                self.cutscenes.close()
+            except Exception:
+                log.debug("No se pudo guardar la memoria de cinemáticas", exc_info=True)
         if self.community is not None:
             self.community.close(2.0)  # último envío de lo traducido (sin esperar más de 2 s)
         self.grabber.close()

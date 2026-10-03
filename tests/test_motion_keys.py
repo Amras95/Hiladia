@@ -83,9 +83,12 @@ def test_key_markers_survive_deepl_and_are_spoken_without_brackets():
 
 def test_inline_icon_tokens_and_drawing():
     tokens = overlay_mod.InplaceOverlay._inline_tokens("usar [Q] y seguir", 1)
-    assert tokens[:3] == [("t", "usar "), ("i", 0), ("t", " ")]
+    assert tokens[:3] == [("t", "usar ", -1), ("i", 0, -1), ("t", " ", -1)]
     # el traductor perdió el marcador: el icono va al final, pero no se pierde
-    assert overlay_mod.InplaceOverlay._inline_tokens("usar y seguir", 1)[-1] == ("i", 0)
+    assert overlay_mod.InplaceOverlay._inline_tokens("usar y seguir", 1)[-1] == ("i", 0, -1)
+    # palabras resaltadas: cada tramo con su número
+    tk = overlay_mod.InplaceOverlay._inline_tokens("la {información} y {Conecto},", 0)
+    assert ("t", "información", 0) in tk and ("t", "Conecto", 1) in tk and ("t", ",", -1) in tk
 
     ov = overlay_mod.InplaceOverlay(OverlayConfig(mode="inplace"))
     ov.resize(1280, 200)

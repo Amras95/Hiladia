@@ -21,6 +21,9 @@ class OcrLine:
     # Iconos de tecla en mitad de la frase ("Pulsa [Q] para…"): (x, y, w, h) en la imagen, en orden;
     # en el texto van como «[Q]» (o «[*]» si no se leyó la letra)
     icons: list = field(default_factory=list)
+    # Palabras de otro color dentro de la frase (pistas, términos clave): en el texto van entre {llaves};
+    # aquí, el color (RGB) de cada tramo, en orden
+    highlights: list = field(default_factory=list)
 
 
 class OcrEngine(ABC):

@@ -85,7 +85,7 @@ def merge_row_segments(lines: list[OcrLine]) -> list[OcrLine]:
                 break
         if target is None:
             merged.append(OcrLine(line.text, line.x, line.y, line.w, line.h, line.confidence, line.bg, line.fg,
-                                  list(line.icons)))
+                                  list(line.icons), list(line.highlights)))
             continue
         x1 = max(target.x + target.w, line.x + line.w)
         y0, y1 = min(target.y, line.y), max(target.y + target.h, line.y + line.h)
@@ -93,6 +93,7 @@ def merge_row_segments(lines: list[OcrLine]) -> list[OcrLine]:
         target.confidence = (target.confidence * target.w + line.confidence * line.w) / total
         target.text = target.text.rstrip() + " " + line.text.strip()
         target.icons += line.icons
+        target.highlights += line.highlights
         target.y, target.w, target.h = y0, x1 - target.x, y1 - y0
     return merged
 

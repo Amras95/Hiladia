@@ -204,6 +204,25 @@ Cada frase traducida se guarda en tu PC (caché y memoria de frases de cada jueg
   mismo ritmo que el texto del juego (sin traducción provisional ni peticiones al traductor);
 - si el OCR lee alguna letra distinta («Von Karrna»), se reconoce la frase ya vista.
 
+### Cinemáticas
+
+En las cinemáticas el texto puede pasar demasiado rápido para leerlo, traducirlo y ponerlo a tiempo. Por eso,
+cuando las frases cambian **sin que pulses ninguna tecla ni botón** (mover el ratón o los joysticks no cuenta), la
+app guarda en tu PC un recorte de cada frase tal como sale, dónde sale, cuánto tarda en escribirse y en qué orden
+van. La próxima vez que pase esa cinemática, cada frase se reconoce en cuanto empieza a salir (sin esperar al OCR)
+y su traducción guardada aparece al instante, escribiéndose al mismo ritmo que el juego.
+
+- Solo se mira **cuándo** pulsas algo, nunca qué tecla. Teclado, ratón y mandos XInput (Xbox, Steam Input).
+- Los recortes se quedan en tu PC (carpeta de datos → `cinematicas`) y nunca se suben.
+- Se puede desactivar en *Ajustes → Traducción → Recordar las cinemáticas*.
+
+### Teclas y palabras de colores dentro de las frases
+
+- **Iconos de tecla** («…lo reunido con [Q], y luego lo conecto con [T].»): la frase se traduce entera, con la
+  tecla en su sitio (DeepL la respeta), y el icono se dibuja dentro de la traducción. La voz lee «con Q».
+- **Palabras de otro color** (pistas, conceptos clave): con DeepL, la palabra traducida sale del mismo color.
+  Con otros traductores la frase sale entera de un color.
+
 ### Traducciones de la comunidad
 
 Lo que traduce cada jugador puede compartirse automáticamente (la app lo pregunta la primera vez; *Ajustes →
