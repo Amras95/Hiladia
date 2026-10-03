@@ -144,6 +144,16 @@ manda sobre él.
 Cuando eliges la **ventana** del juego, la app lee su contenido directamente con *Windows Graphics Capture*
 (*Ajustes → Captura de ventanas → Automático*). Así nunca ve sus propias traducciones y siempre detecta el texto
 que aparece debajo. Si capturas la pantalla entera y Windows no permite ocultar el overlay, la app lo avisa.
+La barra de estado indica cómo se está leyendo («Leyendo la ventana del juego» o «Leyendo la pantalla»).
+
+### Texto nuevo al momento
+
+- La app mira cada 0,5 s si ha cambiado algo, **zona a zona** (una línea de diálogo nueva cambia poco la pantalla
+  entera, pero mucho la zona donde aparece). Compara con la imagen de la última lectura, así que los cambios
+  lentos (fundidos, texto que se escribe letra a letra) también se detectan.
+- Además, relee el texto **cada segundo** aunque no parezca cambiar nada.
+- Todo se ajusta en *Ajustes → Traducción*: «Comprobar cambios cada», «Releer el texto siempre cada» (0 = solo al
+  detectar cambios) y «Sensibilidad a cambios» (más bajo = detecta cambios más pequeños).
 
 ### Texto que se mueve
 
@@ -166,8 +176,8 @@ Activa *Ajustes → Apariencia → «Mostrar las traducciones en streams, grabac
 ### Consejos
 
 - Juega en **ventana sin bordes** (*borderless*). En pantalla completa exclusiva, Windows no deja dibujar nada encima.
-- El overlay se excluye de la captura (`WDA_EXCLUDEFROMCAPTURE`). Así el OCR no lee su propia traducción, y el overlay
-  tampoco sale en OBS ni en el stream de Discord.
+- Si capturas la pantalla entera (o desactivas «Mostrar las traducciones en streams…»), el overlay se excluye de la
+  captura (`WDA_EXCLUDEFROMCAPTURE`) para que el OCR no lea su propia traducción.
 - **Japonés y coreano**: instala `winocr` (viene en `requirements-optional.txt`) y el paquete de idioma de Windows.
   En modo *Automático*, la app elige sola el mejor motor OCR para cada idioma.
 - **DeepL** da mejor calidad: crea una clave gratuita en deepl.com/pro-api y pégala en *Ajustes → Traducción*.

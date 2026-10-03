@@ -26,12 +26,19 @@ _FLAGS = (Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
           | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus)
 
 
+KEEP_ALIVE_SECONDS = 2.5  # máximo que una traducción sigue puesta mientras el texto de debajo está cambiando
+
+
 @dataclass
 class _Entry:
     item: TranslatedItem
     first_seen: float
     last_seen: float
     tracked_at: float = 0.0  # última vez que el rastreador lo movió
+    confirmed: float = 0.0   # última vez que el OCR leyó exactamente este texto
+
+    def __post_init__(self):
+        self.confirmed = self.confirmed or self.last_seen
 
 
 class OverlayBase(QWidget):
@@ -131,11 +138,14 @@ class OverlayBase(QWidget):
         now = time.monotonic()
         for it in result.items:
             if it.translation is None:
+                if it.stuck:
+                    continue  # el traductor no supo traducirlo: no hay nada que esperar
                 # Aún sin traducir: si en ese mismo sitio ya hay una traducción de un texto casi igual
                 # (el OCR leyó una letra distinta), se mantiene en pantalla en vez de quitarla.
+                # Solo un rato: si el texto de debajo ya es otro, la traducción vieja no puede quedarse.
                 for e in self.entries.values():
-                    if _overlap(e.item.rect, it.rect) > 0.6 and (_similar(e.item.key, it.key)
-                                                                  or _grows(e.item.key, it.key)):
+                    if (now - e.confirmed < KEEP_ALIVE_SECONDS and _overlap(e.item.rect, it.rect) > 0.6
+                            and (_similar(e.item.key, it.key) or _grows(e.item.key, it.key))):
                         e.last_seen = now
                 continue
             if _same_text(it.translation, it.original):
@@ -151,7 +161,7 @@ class OverlayBase(QWidget):
                 if now - e.tracked_at < 1.0 and e.item.rect[2:] == it.rect[2:]:
                     # el rastreador sabe dónde está AHORA; la lectura del OCR es de hace un momento
                     it = replace(it, rect=e.item.rect)
-                e.item, e.last_seen = it, now
+                e.item, e.last_seen, e.confirmed = it, now, now
         self.update()
 
     def apply_moves(self, moves: dict) -> None:
@@ -386,15 +396,18 @@ class InplaceOverlay(OverlayBase):
         items = [e.item for e in self.entries.values()]
         boxes = [self._to_local(it.rect) for it in items]
         for it, box in zip(items, boxes):
+            row = [b for b in boxes if b is not box
+                   and min(b.bottom(), box.bottom()) - max(b.y(), box.y()) > 0.4 * min(b.height(), box.height())]
             # límite derecho: el siguiente texto de la misma fila (para no pisar botones vecinos)
-            neighbours = [b.x() - max(8.0, b.height() * 1.1) for b in boxes  # deja sitio a iconos de tecla
-                          if b is not box and b.x() > box.x()
-                          and min(b.bottom(), box.bottom()) - max(b.y(), box.y()) > 0.4 * min(b.height(), box.height())]
-            self._paint_item(p, it, dpr, min(neighbours + [self.width() - 4.0]))
+            right = [b.x() - max(8.0, b.height() * 1.1) for b in row if b.x() > box.x()]  # sitio para iconos
+            # límite izquierdo: el texto anterior de la fila (si hay que ensanchar, se gana sitio por ahí)
+            left = [b.right() + 8.0 for b in row if b.x() < box.x()]
+            self._paint_item(p, it, dpr, min(right + [self.width() - 4.0]), max(left + [4.0]))
         self._paint_test(p)
         p.end()
 
-    def _paint_item(self, p: QPainter, item: TranslatedItem, dpr: float, right_limit: float) -> None:
+    def _paint_item(self, p: QPainter, item: TranslatedItem, dpr: float, right_limit: float,
+                    left_limit: float = 4.0) -> None:
         box = self._to_local(item.rect)
         text = item.translation or ""
         st = item.style
@@ -415,16 +428,23 @@ class InplaceOverlay(OverlayBase):
         if single:
             # Etiquetas de una línea ("Options" -> "Opciones"): no partir; reducir un poco y, si no, ensanchar
             cap = max(box.width(), right_limit - box.x())
+            min_px = max(9, int(start_px * 0.65))   # más pequeño ya no se lee bien
             px = start_px
-            while px > 9 and (QFontMetrics(self._font_px(px)).horizontalAdvance(text) > cap
-                              or (px > start_px * 0.75 and
-                                  QFontMetrics(self._font_px(px)).horizontalAdvance(text) > box.width() * 1.12)):
+            while px > min_px and (QFontMetrics(self._font_px(px)).horizontalAdvance(text) > cap
+                                   or (px > start_px * 0.75 and
+                                       QFontMetrics(self._font_px(px)).horizontalAdvance(text) > box.width() * 1.12)):
                 px -= 1
             font = self._font_px(px)
             fm = QFontMetrics(font)
-            width = int(min(max(width, fm.horizontalAdvance(text) + 6), cap))
-            br = fm.boundingRect(QRect(0, 0, width, 100000), Qt.TextWordWrap, text)
-            self._draw_patch(p, box, width, br, px, font, text, bg, fg)
+            # Nunca se corta la palabra ("Opcion|es"): si no cabe, el parche gana sitio hacia la izquierda
+            # (hasta el texto anterior de la fila) y, si aún falta, sobresale por la derecha.
+            width = int(max(width, fm.horizontalAdvance(text) + 6))
+            excess = box.x() + width - max(right_limit, box.right())
+            if excess > 0:
+                shift = min(excess, max(0.0, box.x() - left_limit))
+                box = box.translated(-shift, 0)
+            br = fm.boundingRect(QRect(0, 0, width, 100000), Qt.TextSingleLine, text)
+            self._draw_patch(p, box, width, br, px, font, text, bg, fg, single=True)
             return
         px, font, br = start_px, None, None
         while True:
@@ -440,7 +460,7 @@ class InplaceOverlay(OverlayBase):
         self._draw_patch(p, box, width, br, px, font, text, bg, fg)
 
     def _draw_patch(self, p: QPainter, box: QRectF, width: int, br: QRect, px: int, font: QFont, text: str,
-                    bg: QColor, fg: QColor) -> None:
+                    bg: QColor, fg: QColor, single: bool = False) -> None:
         target = QRectF(box.x(), box.y(), width, max(box.height(), br.height()))
         if target.right() > self.width():
             target.moveRight(self.width() - 2)
@@ -451,7 +471,7 @@ class InplaceOverlay(OverlayBase):
         p.setBrush(bg)
         p.drawRoundedRect(target.adjusted(-pad, -pad * 0.3, pad, pad * 0.3), 5, 5)
         p.setFont(font)
-        flags = Qt.TextWordWrap | Qt.AlignLeft | Qt.AlignTop
+        flags = (Qt.TextSingleLine if single else Qt.TextWordWrap) | Qt.AlignLeft | Qt.AlignTop
         shadow = QColor(0, 0, 0, 150) if fg.lightnessF() > 0.5 else QColor(255, 255, 255, 110)
         p.setPen(shadow)
         p.drawText(target.translated(max(1.0, px / 22), max(1.0, px / 22)), flags, text)

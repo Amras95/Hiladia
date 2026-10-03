@@ -178,7 +178,19 @@ class SettingsDialog(QDialog):
         self.interval.setSingleStep(100)
         self.interval.setSuffix(" ms")
         self.interval.setValue(t.interval_ms)
-        f.addRow("Leer la pantalla cada:", self.interval)
+        self.interval.setToolTip("Cada cuánto se mira si ha cambiado algo en el juego (mirar es muy barato; "
+                                 "solo se lee el texto con el OCR cuando hay un cambio)")
+        f.addRow("Comprobar cambios cada:", self.interval)
+
+        self.refresh = QSpinBox()
+        self.refresh.setRange(0, 10000)
+        self.refresh.setSingleStep(250)
+        self.refresh.setSuffix(" ms")
+        self.refresh.setSpecialValueText("Solo al detectar cambios")
+        self.refresh.setValue(int(getattr(t, "refresh_ms", 1000)))
+        self.refresh.setToolTip("Vuelve a leer el texto aunque la imagen no parezca cambiar, por si un cambio "
+                                "muy pequeño pasó desapercibido. 0 = solo cuando se detecta un cambio.")
+        f.addRow("Releer el texto siempre cada:", self.refresh)
 
         self.ocr_side = QComboBox()
         for label, side in (("Rápida (recomendada para juegos)", 1280), ("Muy rápida (texto grande)", 1024),
@@ -204,7 +216,8 @@ class SettingsDialog(QDialog):
         self.threshold.setRange(0.0, 50.0)
         self.threshold.setSingleStep(0.5)
         self.threshold.setValue(t.change_threshold)
-        self.threshold.setToolTip("Si la imagen cambia menos que esto, no se vuelve a leer (ahorra CPU)")
+        self.threshold.setToolTip("Cuánto tiene que cambiar una zona de la imagen para volver a leer el texto. "
+                                  "Más bajo = detecta cambios más pequeños (una letra nueva); más alto = menos CPU.")
         f.addRow("Sensibilidad a cambios:", self.threshold)
 
         self.ignore_numeric = QCheckBox("Ignorar marcadores numéricos (vida, munición, contadores…)")
@@ -397,6 +410,7 @@ class SettingsDialog(QDialog):
         t.pause_when_unfocused = self.pause_unfocused.isChecked()
         t.local_threads = self.local_threads.value()
         t.interval_ms = self.interval.value()
+        t.refresh_ms = self.refresh.value()
         t.stability_passes = self.stability.value()
         t.max_ocr_side = int(self.ocr_side.currentData() or 1280)
         t.min_confidence = self.confidence.value()

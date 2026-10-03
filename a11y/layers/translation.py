@@ -50,6 +50,7 @@ class TranslatedItem:
     rect: tuple[int, int, int, int]  # x, y, w, h físicos en el escritorio
     style: TextStyle | None = None
     live: bool = False        # traducción provisional de un texto que aún se está escribiendo
+    stuck: bool = False       # el traductor no supo traducirlo: no se espera traducción (no es "pendiente")
 
 
 def sample_style(img: np.ndarray, x: float, y: float, w: float, h: float, lines: int) -> TextStyle:
@@ -106,10 +107,25 @@ def _small_gray(img: np.ndarray) -> np.ndarray:
     import cv2
 
     h, w = img.shape[:2]
-    target_w = 192
+    target_w = 320
     scale = target_w / float(w) if w > target_w else 1.0
     small = cv2.resize(img, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
     return cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.int16)
+
+
+def changed_amount(prev: np.ndarray, cur: np.ndarray, cell: int = 16) -> float:
+    """Cuánto ha cambiado la imagen, en la escala de `change_threshold` (1,5 por defecto = cambió).
+
+    Devuelve el máximo entre la diferencia media global y la de la zona que más cambió (escalada /4):
+    una zona de 16x16 px de la miniatura (~1/20 del ancho) con texto nuevo supera el umbral; el ruido
+    de compresión o un parpadeo de un píxel, no.
+    """
+    diff = np.abs(cur.astype(np.int16) - prev.astype(np.int16)).astype(np.float32)
+    h, w = diff.shape[:2]
+    hc, wc = max(1, h // cell), max(1, w // cell)
+    cells = diff[: hc * cell, : wc * cell].reshape(hc, cell, wc, cell).mean(axis=(1, 3)) \
+        if h >= cell and w >= cell else diff.mean(keepdims=True)
+    return max(float(diff.mean()), float(cells.max()) / 4.0)
 
 
 class TranslationPipeline:
@@ -120,7 +136,8 @@ class TranslationPipeline:
         self.cfg = cfg
         self.cjk = cfg.source_lang in CJK_LANGS
         self.filter_own_output = False   # se activa si el overlay no puede excluirse de la captura
-        self._last_small: np.ndarray | None = None
+        self._last_small: np.ndarray | None = None   # miniatura de la imagen de la ÚLTIMA LECTURA (OCR)
+        self._last_ocr = 0.0                         # cuándo se hizo la última lectura
         self._last_items: list[TranslatedItem] = []
         self._seen: dict[str, int] = {}          # clave -> pasadas consecutivas vista
         self._translations: dict[str, str] = {}  # memoria de la sesión
@@ -139,13 +156,42 @@ class TranslationPipeline:
         self.active_provider: Callable[[], bool] | None = None
 
     # --------------------------------------------------------------- helpers
+    CELL = 16  # tamaño de las zonas (en la miniatura de 320 px) para detectar cambios pequeños
+
     def _frame_changed(self, frame: Frame) -> bool:
+        """¿Ha cambiado algo desde la última LECTURA?
+
+        Se compara con la imagen que se leyó la última vez (no con la del paso anterior): así los cambios
+        lentos (fundidos, texto que se escribe letra a letra) se acumulan y acaban detectándose. Y se mira
+        zona a zona: una línea de diálogo nueva apenas cambia la media de toda la pantalla, pero cambia
+        mucho la zona donde está.
+        """
         small = _small_gray(frame.image)
         prev = self._last_small
-        self._last_small = small
+        self._pending_small = small
         if prev is None or prev.shape != small.shape:
             return True
-        return float(np.abs(small - prev).mean()) >= self.cfg.change_threshold
+        return changed_amount(prev, small, self.CELL) >= self.cfg.change_threshold
+
+    def _is_own_output(self, text: str) -> bool:
+        """¿Es una traducción nuestra que el OCR ha leído en pantalla? (exacta o casi: el OCR cambia letras)"""
+        own = set(self._translations.values()) - set(self._translations.keys())
+        if text in own:
+            return True
+        on_screen = [it.translation for it in self._last_items if it.translation and it.translation != it.key]
+        for tr in on_screen:
+            if abs(len(tr) - len(text)) <= max(3, len(tr) // 5) and SequenceMatcher(None, tr, text).ratio() >= 0.85:
+                return True
+        return False
+
+    def _mark_read(self) -> None:
+        """La imagen actual pasa a ser la referencia (se acaba de leer con el OCR)."""
+        self._last_small = getattr(self, "_pending_small", None)
+        self._last_ocr = time.monotonic()
+
+    def _refresh_due(self) -> bool:
+        ms = getattr(self.cfg, "refresh_ms", 0)
+        return bool(ms) and (time.monotonic() - self._last_ocr) * 1000 >= ms
 
     def _similar_translation(self, key: str) -> str | None:
         """Reutiliza la traducción de un texto casi idéntico (ruido del OCR), salvo si cambian los números."""
@@ -252,8 +298,8 @@ class TranslationPipeline:
             for it in self._last_items:
                 if it.key in upgraded:
                     it.translation = upgraded[it.key]
-        changed = self._frame_changed(frame)
-        pending = [it for it in self._last_items if it.translation is None]
+        changed = self._frame_changed(frame) or self._refresh_due()
+        pending = [it for it in self._last_items if it.translation is None and not it.stuck]
         if not changed and not pending:
             # Imagen quieta: no hace falta OCR, pero hay que seguir enviando lo que hay en pantalla;
             # si no, el overlay cree que el texto desapareció y borra las traducciones.
@@ -269,10 +315,10 @@ class TranslationPipeline:
         if changed:
             t0 = time.perf_counter()
             detected = self._ocr(frame)
+            self._mark_read()
             result.ocr_ms = (time.perf_counter() - t0) * 1000
             if self.filter_own_output:
-                own = set(self._translations.values()) - set(self._translations.keys())
-                detected = [d for d in detected if d[0] not in own]
+                detected = [d for d in detected if not self._is_own_output(d[0])]
             keys = {normalize(d[0]) for d in detected}
             self._seen = {k: self._seen.get(k, 0) + 1 for k in keys}
         else:
@@ -328,7 +374,8 @@ class TranslationPipeline:
                              "usando el traductor local unos minutos")
         live = self._live_translations(keys, now) if self.cfg.live_typing else {}
         result.items = [TranslatedItem(k, k, self._translations.get(k) or live.get(k), rect, style,
-                                       live=k not in self._translations and k in live)
+                                       live=k not in self._translations and k in live,
+                                       stuck=k not in self._translations and self._cooldown.get(k, 0) > now)
                         for k, (_, rect, style) in zip(keys, detected)]
         self._last_items = result.items
         return result
@@ -392,7 +439,7 @@ if Signal is not None:
                     # Texto nuevo esperando a confirmarse: se vuelve a leer enseguida en vez de esperar
                     # el intervalo completo (la traducción aparece antes)
                     hurry = (res is not None and not res.error and not res.paused
-                             and any(it.translation is None or it.live for it in res.items))
+                             and any((it.translation is None and not it.stuck) or it.live for it in res.items))
                     remaining = (150 if hurry else self.interval_ms) - elapsed
                     while remaining > 0 and not self._stop:
                         self.msleep(int(min(50, remaining)))

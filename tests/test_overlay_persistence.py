@@ -92,3 +92,34 @@ def test_ocr_jitter_keeps_translation(monkeypatch):
     visible = run(len(texts), texts, change_at=range(len(texts)), monkeypatch=monkeypatch)
     first = visible.index(True)
     assert all(visible[first:]), visible
+
+
+def test_old_translation_does_not_stick_while_new_text_is_pending(monkeypatch):
+    """Una traducción vieja no se queda indefinidamente encima de un texto nuevo que aún no se ha traducido."""
+    from a11y.layers.translation import StepResult, TranslatedItem
+
+    clock = [1000.0]
+    monkeypatch.setattr(overlay_mod.time, "monotonic", lambda: clock[0])
+    ov = overlay_mod.InplaceOverlay(OverlayConfig())
+    ov.resize(1920, 1080)
+    rect = (100, 900, 600, 40)
+    ov.update_result(StepResult(items=[TranslatedItem("Well, we lost", "Well, we lost", "Bueno, perdimos", rect)]))
+    for _ in range(10):  # el texto de debajo sigue cambiando (se escribe) y aún no tiene traducción
+        clock[0] += 0.5
+        ov.update_result(StepResult(items=[TranslatedItem("Well, we lost.", "Well, we lost.", None, rect)]))
+        ov._expire_entries()
+    assert not ov.entries
+
+
+def test_stuck_items_do_not_keep_old_translation(monkeypatch):
+    from a11y.layers.translation import StepResult, TranslatedItem
+
+    clock = [1000.0]
+    monkeypatch.setattr(overlay_mod.time, "monotonic", lambda: clock[0])
+    ov = overlay_mod.InplaceOverlay(OverlayConfig())
+    ov.resize(1920, 1080)
+    rect = (100, 900, 600, 40)
+    ov.update_result(StepResult(items=[TranslatedItem("Letter", "Letter", "Carta", rect)]))
+    clock[0] += 0.5
+    ov.update_result(StepResult(items=[TranslatedItem("Letters", "Letters", None, rect, stuck=True)]))
+    assert ov.entries["Letter"].last_seen == 1000.0

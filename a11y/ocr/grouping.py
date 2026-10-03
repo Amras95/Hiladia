@@ -80,6 +80,17 @@ def merge_row_segments(lines: list[OcrLine]) -> list[OcrLine]:
     return merged
 
 
+_LABEL_END = ".,;!?…-—'\"”»)"
+
+
+def _is_label(text: str) -> bool:
+    """Texto de botón/menú/título: corto (≤ 3 palabras), empieza en mayúscula o número y no acaba en puntuación."""
+    t = text.strip()
+    if not t or t[-1] in _LABEL_END:
+        return False
+    return len(t.split()) <= 3 and len(t) <= 28 and (t[0].isupper() or t[0].isdigit())
+
+
 def _belongs(par: Paragraph, line: OcrLine) -> bool:
     last = par.lines[-1]
     h = max(1.0, min(last.h, line.h))
@@ -94,6 +105,11 @@ def _belongs(par: Paragraph, line: OcrLine) -> bool:
     if prev and prev[-1] not in ".,;:!?…-—'\"”»)" and line.text.lstrip()[:1].isupper():
         # Títulos apilados ("Episode 3" / "Turnabout Legacy"): sin puntuación, mayúscula y otro tamaño
         if max(line.h, last.h) / max(1.0, min(line.h, last.h)) > 1.2:
+            return False
+        # Opciones de menú una debajo de otra ("Load" / "Title Selection", "AAI2: …" / "Episode 3"):
+        # líneas cortas, sin puntuación final, cada una empezando en mayúscula. Una frase partida en dos
+        # líneas acaba en punto o es más larga.
+        if len(par.lines) == 1 and _is_label(prev) and _is_label(line.text):
             return False
     overlap = min(last.x + last.w, line.x + line.w) - max(last.x, line.x)
     aligned_left = abs(last.x - line.x) <= 1.5 * h

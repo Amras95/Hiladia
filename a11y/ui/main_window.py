@@ -397,6 +397,7 @@ class MainWindow(QMainWindow):
             self.start()
 
     def start(self) -> None:
+        self._reading_from = ""
         if self.source is None:
             self._restore_source()
         if self.source is None:
@@ -542,9 +543,14 @@ class MainWindow(QMainWindow):
             return
         if res.notice:
             self.statusBar().showMessage(res.notice, 5000)
-        done = sum(1 for it in res.items if it.translation)
-        pending = len(res.items) - done
+        if res.capture_method:
+            self._reading_from = res.capture_method
+        pending = sum(1 for it in res.items if it.translation is None and not it.stuck)
         parts = [f"{len(res.items)} textos en pantalla"]
+        how = {"wgc": "leyendo la ventana del juego", "screen": "leyendo la pantalla",
+               "printwindow": "leyendo la ventana (PrintWindow)"}.get(getattr(self, "_reading_from", ""), "")
+        if how:
+            parts.insert(0, how[0].upper() + how[1:])
         if pending:
             parts.append(f"{pending} esperando a que el texto se estabilice")
         if res.ocr_ms:

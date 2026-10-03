@@ -64,7 +64,8 @@ class TranslationConfig:
     interval_ms: int = 700
     min_confidence: float = 0.6
     stability_passes: int = 2        # pasadas iguales antes de traducir (evita el efecto "máquina de escribir")
-    change_threshold: float = 1.5    # diferencia media de píxeles para considerar que la imagen cambió
+    change_threshold: float = 1.5    # sensibilidad a cambios (más bajo = detecta cambios más pequeños)
+    refresh_ms: int = 1000           # relee la pantalla al menos cada X ms aunque no parezca cambiar (0 = nunca)
     max_ocr_side: int = 1280         # se reduce la imagen si es mayor (más rápido; el texto de juego es grande)
     ignore_numeric: bool = True      # ignora "HP 120/120", contadores, etc.
     ignore_dimmed: bool = True       # ignora texto atenuado (fondos detrás de menús, logotipos apagados)
@@ -131,7 +132,7 @@ class AppConfig:
     fan: FanConfig = field(default_factory=FanConfig)
     hotkeys: HotkeyConfig = field(default_factory=HotkeyConfig)
     ui: UiConfig = field(default_factory=UiConfig)
-    config_version: int = 4
+    config_version: int = 5
 
     # ------------------------------------------------------------------ io
     @staticmethod
@@ -154,7 +155,9 @@ class AppConfig:
                 cfg.overlay.show_in_streams = True  # equivalente a la antigua opción del panel
             if int(data.get("config_version", 1)) < 4 and cfg.source.capture_method == "screen":
                 cfg.source.capture_method = "auto"  # leer la ventana del juego, nunca el propio overlay
-            cfg.config_version = 4
+            if int(data.get("config_version", 1)) < 5 and cfg.translation.interval_ms > 600:
+                cfg.translation.interval_ms = 500  # con la detección por zonas, leer más a menudo sale barato
+            cfg.config_version = 5
             return cfg
         except Exception:  # config corrupta: se guarda copia y se parte de cero
             log.exception("No se pudo leer %s; se usan valores por defecto", p)
