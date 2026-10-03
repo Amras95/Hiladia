@@ -88,6 +88,7 @@ class MainWindow(QMainWindow):
         self._capture_mode = "screen"
         self._warnings: dict[str, str] = {}
         self.tracker = None
+        self.font_matcher = None
         self._own_timer = QTimer(self, interval=500, timeout=self._refresh_own_windows)
         self._own_timer.start()
         self._fs_checks = 0
@@ -476,6 +477,7 @@ class MainWindow(QMainWindow):
             self.worker.active_provider = lambda: win32.is_game_foreground(game_hwnd)
         self.worker.result.connect(self._on_result)
         self._start_tracker(source, scfg.capture_method)
+        self._start_font_matcher()
         self.worker.status.connect(self._set_status)
         self.worker.failed.connect(self._on_failed)
         self.worker.finished.connect(self._on_worker_finished)
@@ -531,6 +533,11 @@ class MainWindow(QMainWindow):
         self._set_status("Error al iniciar")
 
     def _on_result(self, res: StepResult) -> None:
+        if getattr(self, "font_matcher", None) is not None:
+            for it in res.items:
+                st = it.style
+                if st is not None and st.sample is not None:
+                    self.font_matcher.offer(st.sig, st.sample, st.sample_ink_h, st.line_h, st.sample_text)
         if self.overlay and not self.overlay_hidden:
             self.overlay.update_result(res)
         if res.learned:
@@ -608,15 +615,36 @@ class MainWindow(QMainWindow):
                              "En las opciones de vídeo del juego elige «Ventana sin bordes» (Borderless) o «Ventana»."
                              if exclusive else "")
 
+    def _start_font_matcher(self) -> None:
+        """Imitar la letra del juego: busca la fuente instalada más parecida a cada estilo de texto."""
+        self.font_matcher = None
+        if self.overlay is None:
+            return
+        self.overlay.font_matcher = None
+        if not (self.cfg.overlay.mode == "inplace" and self.cfg.overlay.match_game_style
+                and self.cfg.overlay.match_font):
+            return
+        from ..config import app_data_dir
+        from .fontmatch import FontMatcher
+
+        self.font_matcher = FontMatcher(self.cfg.glossary.game, app_data_dir() / "fonts.json")
+        self.font_matcher.matched.connect(lambda *_: self.overlay.update() if self.overlay else None)
+        self.overlay.font_matcher = self.font_matcher
+
     def _start_tracker(self, source, method: str) -> None:
         """Seguimiento rápido del texto que se mueve (solo tiene sentido en el modo «Encima del texto»)."""
         if not (self.cfg.overlay.track_motion and self.cfg.overlay.mode == "inplace"):
             return
-        self.tracker = TrackerWorker(lambda: Grabber(source, method, None, wgc_interval_ms=33), fps=25)
+        self.tracker = TrackerWorker(lambda: Grabber(source, method, None, wgc_interval_ms=16), fps=30)
         if self.cfg.translation.pause_when_unfocused and source.kind == "window":
             hwnd = source.hwnd
             self.tracker.active_provider = lambda: win32.is_game_foreground(hwnd)
+        # Solo se puede saber que un texto "desapareció" si la captura no ve el propio overlay
+        self.tracker.gone_allowed = lambda: (self.overlay is not None and self.overlay.excluded is True
+                                             and not self.overlay.capture_visible)
         self.tracker.moved.connect(lambda moves: self.overlay.apply_moves(moves) if self.overlay else None)
+        self.tracker.gone.connect(lambda keys: self.overlay.apply_gone(keys) if self.overlay else None)
+        self.tracker.seen.connect(lambda keys: self.overlay.apply_seen(keys) if self.overlay else None)
         self.tracker.start()
 
     def set_warning(self, key: str, text: str) -> None:

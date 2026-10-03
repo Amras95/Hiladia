@@ -25,6 +25,10 @@ class _Target:
     rect: Rect                       # posición actual en píxeles físicos del escritorio
     template: np.ndarray | None = None
     lost: int = 0
+    gone_reported: bool = False
+
+
+GONE_FRAMES = 3  # fotogramas seguidos sin encontrar el texto para darlo por desaparecido (~0,1 s)
 
 
 class TextTracker:
@@ -33,6 +37,8 @@ class TextTracker:
         self.threshold = threshold
         self.max_targets = max_targets
         self.targets: dict[str, _Target] = {}
+        self.gone: list[str] = []      # textos que acaban de desaparecer (en la última actualización)
+        self.present: list[str] = []   # textos encontrados en su sitio en la última actualización
 
     def set_targets(self, items: list[tuple[str, Rect]]) -> None:
         """Textos que hay que seguir (los que tienen traducción en pantalla), con la posición del OCR."""
@@ -45,12 +51,13 @@ class TextTracker:
                 self.targets[key] = _Target(key, rect)
             elif t.lost > 3 or t.template is None:
                 # el rastreador lo perdió: manda la posición del OCR y se toma una foto nueva
-                t.rect, t.template, t.lost = rect, None, 0
+                t.rect, t.template, t.lost, t.gone_reported = rect, None, 0, False
 
     def update(self, gray: np.ndarray, origin: tuple[int, int]) -> dict[str, Rect]:
         """`gray`: imagen en grises de la fuente; `origin`: su esquina en el escritorio. Devuelve lo que se movió."""
         import cv2
 
+        self.gone, self.present = [], []
         if not self.targets:
             return {}
         s = self.scale
@@ -73,19 +80,28 @@ class TextTracker:
             x0, y0 = max(0, rx - mx), max(0, ry - my)
             x1, y1 = min(W, rx + tw + mx), min(H, ry + th + my)
             if x1 - x0 < tw or y1 - y0 < th:
-                t.lost += 1
+                self._miss(t)
                 continue
             res = cv2.matchTemplate(small[y0:y1, x0:x1], t.template, cv2.TM_CCOEFF_NORMED)
             _, score, _, loc = cv2.minMaxLoc(res)
             if score < self.threshold:
-                t.lost += 1
+                self._miss(t)
                 continue
             t.lost = 0
+            self.present.append(t.key)
             nx, ny = int(round((x0 + loc[0]) / s)) + ox, int(round((y0 + loc[1]) / s)) + oy
             if abs(nx - x) >= 2 or abs(ny - y) >= 2:
                 t.rect = (nx, ny, w, h)
                 moved[t.key] = t.rect
         return moved
+
+    def _miss(self, t: _Target) -> None:
+        """No está donde estaba ni cerca: si sigue así unos fotogramas, el texto ha desaparecido
+        (se cerró el diálogo, pasó a la frase siguiente…) y la traducción tiene que irse ya."""
+        t.lost += 1
+        if t.lost >= GONE_FRAMES and not t.gone_reported:
+            t.gone_reported = True
+            self.gone.append(t.key)
 
 
 try:
@@ -97,6 +113,8 @@ except ImportError:  # pragma: no cover
 if Signal is not None:
     class TrackerWorker(QThread):
         moved = Signal(dict)  # clave -> rect
+        gone = Signal(list)   # claves de textos que ya no están en pantalla
+        seen = Signal(list)   # claves de textos que siguen en su sitio (cada ~0,2 s)
 
         def __init__(self, make_grabber, fps: int = 25):
             super().__init__()
@@ -106,6 +124,9 @@ if Signal is not None:
             self._lock = threading.Lock()
             self._pending: list[tuple[str, Rect]] | None = None
             self.active_provider = None
+            # True si la captura no ve el overlay (si lo viera, el parche "taparía" el texto y parecería
+            # que desapareció): solo entonces se avisa de los textos desaparecidos
+            self.gone_allowed = None
 
         def set_targets(self, items: list[tuple[str, Rect]]) -> None:
             with self._lock:
@@ -124,6 +145,7 @@ if Signal is not None:
                 return
             tracker = TextTracker()
             period = 1.0 / max(1, self.fps)
+            frames = 0
             try:
                 while not self._stop:
                     t0 = time.perf_counter()
@@ -143,6 +165,13 @@ if Signal is not None:
                             moved = tracker.update(gray, (frame.left, frame.top))
                             if moved:
                                 self.moved.emit(moved)
+                            can_vanish = getattr(grabber, "using", "") == "wgc" or bool(
+                                self.gone_allowed and self.gone_allowed())
+                            if tracker.gone and can_vanish:
+                                self.gone.emit(list(tracker.gone))
+                            frames += 1
+                            if tracker.present and frames % max(1, self.fps // 5) == 0:
+                                self.seen.emit(list(tracker.present))
                     rest = period - (time.perf_counter() - t0)
                     if rest > 0:
                         self.msleep(int(rest * 1000))

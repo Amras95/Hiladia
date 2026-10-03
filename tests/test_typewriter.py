@@ -71,6 +71,7 @@ def run(texts, monkeypatch, translator=None):
         res = p.step()
         ov.update_result(res)
         clock[0] += 0.2
+        ov._tick()
         ov._expire_entries()
         shown.append([e.item.translation for e in ov.entries.values()])
     return shown, tr
@@ -78,11 +79,15 @@ def run(texts, monkeypatch, translator=None):
 
 def test_translates_while_typing_and_ends_with_the_full_sentence(monkeypatch):
     texts = ["Well...", "Well... we", "Well... we lost.", "Well... we lost. Von Karma did",
-             FULL, FULL, FULL]
+             FULL, FULL, FULL, FULL, FULL]
     shown, tr = run(texts, monkeypatch)
-    # mientras se escribe se ve la traducción del trozo que hay (no espera a terminar)
-    assert shown[1] == ["ES[Well... we]"]
-    assert shown[3] == ["ES[Well... we lost. Von Karma did]"]
+    # mientras se escribe ya hay traducción (no espera a terminar) y nunca se queda vacío
+    assert shown[0] == ["ES[Well...]"]
+    assert all(len(s) == 1 for s in shown)
+    # pero sin cambiarla a cada letra: como mucho una vez cada LIVE_INTERVAL (pasos de 0,2 s)
+    changes = [i for i in range(1, len(shown)) if shown[i] != shown[i - 1]]
+    assert all(b - a >= 3 for a, b in zip(changes, changes[1:]))
+    assert shown[3] != shown[0]  # va avanzando con el texto
     # al final: UNA sola traducción, la de la frase completa (no se queda el trozo del principio)
     assert shown[-1] == [f"ES[{FULL}]"]
 

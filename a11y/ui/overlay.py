@@ -11,8 +11,8 @@ import logging
 import time
 from dataclasses import dataclass, replace
 
-from PySide6.QtCore import QPoint, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPen
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPen, QTextLayout, QTextOption
 from PySide6.QtWidgets import QWidget
 
 from ..config import OverlayConfig
@@ -27,6 +27,25 @@ _FLAGS = (Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
 
 
 KEEP_ALIVE_SECONDS = 2.5  # máximo que una traducción sigue puesta mientras el texto de debajo está cambiando
+FADE_IN = 0.14            # s: aparición suave de un parche nuevo
+FADE_OUT = 0.10           # s: desaparición (rápida: el texto del juego ya no está)
+LIVE_INTERVAL = 0.7       # s: mientras el juego escribe, la traducción provisional cambia como mucho a este ritmo
+SETTLE = 0.3              # s: espera antes de poner la traducción completa de un texto que se estaba escribiendo
+REVEAL_CPS = 70.0         # letras por segundo al "escribir" la traducción (más rápido si es larga)
+REVEAL_MAX = 0.6          # s: tiempo máximo en escribir una traducción entera
+GONE_BLOCK = 1.2          # s: tras desaparecer, no se vuelve a poner por una lectura antigua del OCR
+TRACKED_PERSIST = 0.45    # s: si el rastreador deja de verlo y el OCR tampoco lo lee, se quita
+SMOOTH = [True]           # Ajustes → «Transiciones suaves» (lista para poder cambiarlo en caliente)
+
+
+def _common_prefix(a: str, b: str) -> int:
+    n = 0
+    for x, y in zip(a, b):
+        if x != y:
+            break
+        n += 1
+    # no dejar una palabra a medias: se vuelve al último espacio
+    return n if n == len(a) == len(b) else max(0, b.rfind(" ", 0, n) + 1)
 
 
 @dataclass
@@ -36,9 +55,32 @@ class _Entry:
     last_seen: float
     tracked_at: float = 0.0  # última vez que el rastreador lo movió
     confirmed: float = 0.0   # última vez que el OCR leyó exactamente este texto
+    tracker_seen: float = 0.0  # última vez que el rastreador lo vio en su sitio
+    shown: list | None = None  # posición dibujada ahora (se acerca suavemente a item.rect)
+    vel: tuple = (0.0, 0.0)    # px/s, para adelantarse al movimiento entre lecturas del rastreador
+    reveal_from: int = 0       # letras de la traducción ya visibles al empezar a "escribirla"
+    reveal_start: float = 0.0
+    text_changed: float = 0.0  # cuándo cambió por última vez el texto dibujado
+    pending: TranslatedItem | None = None  # traducción que espera su momento (texto escribiéndose)
+    pending_due: float = 0.0
+    missed: int = 0            # lecturas seguidas del OCR en las que no apareció
 
     def __post_init__(self):
         self.confirmed = self.confirmed or self.last_seen
+        self.reveal_start = self.reveal_start or self.first_seen
+        self.text_changed = self.text_changed or self.first_seen
+        if self.shown is None:
+            self.shown = [float(v) for v in self.item.rect]
+
+    def visible_chars(self, now: float) -> int:
+        text = self.item.translation or ""
+        if not SMOOTH[0]:
+            return len(text)
+        rest = len(text) - self.reveal_from
+        if rest <= 0:
+            return len(text)
+        speed = max(REVEAL_CPS, rest / REVEAL_MAX)
+        return min(len(text), self.reveal_from + int((now - self.reveal_start) * speed))
 
 
 class OverlayBase(QWidget):
@@ -47,6 +89,7 @@ class OverlayBase(QWidget):
     def __init__(self, cfg: OverlayConfig, persist_seconds: float):
         super().__init__(None, _FLAGS)
         self.cfg = cfg
+        SMOOTH[0] = getattr(cfg, "smooth", True)
         self.persist = persist_seconds
         self.excluded: bool | None = None
         self.entries: dict[str, _Entry] = {}
@@ -59,8 +102,14 @@ class OverlayBase(QWidget):
         self.setAttribute(Qt.WA_NoSystemBackground)
         self.setWindowTitle("Overlay de traducción")
         self._topmost = QTimer(self, interval=250, timeout=self.keep_on_top)
-        self._expire = QTimer(self, interval=250, timeout=self._expire_entries)
+        self._expire = QTimer(self, interval=100, timeout=self._expire_entries)
         self._expire.start()
+        self._fading: list[tuple[_Entry, float]] = []   # parches que se están yendo
+        self._gone: dict[str, float] = {}                # textos que el rastreador vio desaparecer
+        self._anim = QTimer(self, interval=16, timeout=self._tick)  # ~60 fps solo mientras algo se anima
+        self.font_matcher = None  # FontMatcher: fuente parecida a la del juego para cada estilo de texto
+        self._match = None
+        self._last_tick = time.monotonic()
 
     # ------------------------------------------------------------ native
     def showEvent(self, event):
@@ -136,6 +185,7 @@ class OverlayBase(QWidget):
             self.clear()  # el jugador está en otra ventana
             return
         now = time.monotonic()
+        on_screen = {it.key for it in result.items}
         for it in result.items:
             if it.translation is None:
                 if it.stuck:
@@ -147,50 +197,193 @@ class OverlayBase(QWidget):
                     if (now - e.confirmed < KEEP_ALIVE_SECONDS and _overlap(e.item.rect, it.rect) > 0.6
                             and (_similar(e.item.key, it.key) or _grows(e.item.key, it.key))):
                         e.last_seen = now
+                        on_screen.add(e.item.key)
                 continue
             if _same_text(it.translation, it.original):
                 continue  # la traducción es igual ("No", "Fender"): no hace falta taparlo
+            if self._gone.get(it.key, 0.0) > now:
+                continue  # el rastreador vio que ya no está: esta lectura del OCR es de antes
             e = self.entries.get(it.key)
-            if e is None:
-                # Sustituye a la traducción anterior que ocupaba el mismo sitio (evita parches apilados)
-                # (también el de un trozo de la misma frase que se estaba escribiendo y queda dentro)
-                for k in [k for k, o in self.entries.items() if _overlap(o.item.rect, it.rect) > 0.6]:
-                    del self.entries[k]
-                self.entries[it.key] = _Entry(it, now, now)
-            else:
-                if now - e.tracked_at < 1.0 and e.item.rect[2:] == it.rect[2:]:
-                    # el rastreador sabe dónde está AHORA; la lectura del OCR es de hace un momento
-                    it = replace(it, rect=e.item.rect)
-                e.item, e.last_seen, e.confirmed = it, now, now
+            if e is not None:
+                self._refresh(e, it, now)
+                continue
+            olds = [k for k, o in self.entries.items() if _overlap(o.item.rect, it.rect) > 0.6]
+            heir = next((self.entries[k] for k in olds
+                         if _grows(self.entries[k].item.key, it.key) or _similar(self.entries[k].item.key, it.key)),
+                        None)
+            if heir is not None:
+                on_screen.add(heir.item.key)
+                if self._should_wait(heir, it, now):
+                    heir.last_seen = now   # sigue la de antes un momento: menos saltos mientras se escribe
+                    olds.remove(heir.item.key)
+                    for k in olds:
+                        self._fade_out(k, now)
+                    continue
+            for k in olds:
+                if heir is not None and k == heir.item.key:
+                    del self.entries[k]   # la nueva hereda su sitio: no hace falta desvanecerla
+                else:
+                    self._fade_out(k, now)
+            self.entries[it.key] = self._new_entry(it, now, heir)
+        if result.changed and result.items is not None:
+            # Lectura nueva del OCR: lo que ya no aparece (ni lo ve el rastreador) se quita enseguida
+            for k, e in list(self.entries.items()):
+                if k in on_screen or e.pending is not None:
+                    e.missed = 0
+                elif now - e.tracker_seen > TRACKED_PERSIST:
+                    e.missed += 1
+                    # Si el rastreador lo seguía y ya no lo ve, basta una lectura; si no hay rastreador,
+                    # se espera a una segunda (el OCR a veces se salta un texto que sigue ahí)
+                    if e.missed >= (1 if e.tracker_seen else 2):
+                        self._fade_out(k, now)
+        self._start_anim()
         self.update()
 
+    def _new_entry(self, it: TranslatedItem, now: float, heir: _Entry | None) -> _Entry:
+        e = _Entry(it, now, now)
+        if heir is not None:
+            # misma frase que se sigue escribiendo: conserva su sitio y lo ya escrito, sin parpadeo
+            e.first_seen, e.shown = heir.first_seen, list(heir.shown)
+            e.tracker_seen, e.vel, e.tracked_at = heir.tracker_seen, heir.vel, heir.tracked_at
+            e.reveal_from = min(_common_prefix(heir.item.translation or "", it.translation or ""),
+                                heir.visible_chars(now))
+        return e
+
+    def _should_wait(self, e: _Entry, it: TranslatedItem, now: float) -> bool:
+        """¿Se deja la traducción anterior un poco más? (el texto del juego se está escribiendo)"""
+        if not SMOOTH[0]:
+            return False
+        if it.live:
+            due = e.text_changed + LIVE_INTERVAL          # provisionales: como mucho una cada LIVE_INTERVAL
+        elif e.item.live or (e.pending is not None and e.pending.live):
+            # la definitiva de un texto que se estaba escribiendo: un momento de calma antes de ponerla
+            due = e.pending_due if (e.pending is not None and not e.pending.live) else now + SETTLE
+        else:
+            return False
+        if due <= now:
+            e.pending = None
+            return False
+        e.pending, e.pending_due = it, due
+        return True
+
+    def _refresh(self, e: _Entry, it: TranslatedItem, now: float) -> None:
+        if now - e.tracked_at < 1.0 and e.item.rect[2:] == it.rect[2:]:
+            # el rastreador sabe dónde está AHORA; la lectura del OCR es de hace un momento
+            it = replace(it, rect=e.item.rect)
+        if (it.translation or "") != (e.item.translation or ""):
+            # traducción mejor (la buena llegó en segundo plano): se reescribe desde donde cambia
+            e.reveal_from = min(_common_prefix(e.item.translation or "", it.translation or ""), e.visible_chars(now))
+            e.reveal_start = e.text_changed = now
+        e.item, e.last_seen, e.confirmed, e.missed = it, now, now, 0
+
+    def _apply_pending(self, e: _Entry, now: float) -> None:
+        it, e.pending = e.pending, None
+        if it is None or self.entries.get(e.item.key) is not e:
+            return
+        del self.entries[e.item.key]
+        new = self._new_entry(it, now, e)
+        new.reveal_start = new.text_changed = now
+        self.entries[it.key] = new
+
+    def _fade_out(self, key: str, now: float) -> None:
+        e = self.entries.pop(key, None)
+        if e is not None and now - e.first_seen > 0.05 and SMOOTH[0]:
+            self._fading.append((e, now))
+        self._start_anim()
+
     def apply_moves(self, moves: dict) -> None:
-        """El rastreador encontró textos desplazados: los parches se mueven con ellos."""
+        """El rastreador encontró textos desplazados: los parches se mueven con ellos (suavemente)."""
         now = time.monotonic()
-        changed = False
         for key, rect in moves.items():
             e = self.entries.get(key)
-            if e is not None and e.item.rect != rect:
-                e.item = replace(e.item, rect=tuple(rect))
-                e.last_seen = e.tracked_at = now
-                changed = True
-        if changed:
-            self.update()
+            if e is None or e.item.rect == tuple(rect):
+                continue
+            dt = now - e.tracked_at
+            if 0.0 < dt < 0.3:
+                vx = (rect[0] - e.item.rect[0]) / dt
+                vy = (rect[1] - e.item.rect[1]) / dt
+                e.vel = (0.5 * e.vel[0] + 0.5 * vx, 0.5 * e.vel[1] + 0.5 * vy)
+            else:
+                e.vel = (0.0, 0.0)
+            e.item = replace(e.item, rect=tuple(rect))
+            e.last_seen = e.tracked_at = e.tracker_seen = now
+        self._start_anim()
+
+    def apply_seen(self, keys: list) -> None:
+        """El rastreador sigue viendo estos textos en su sitio: siguen en pantalla aunque el OCR falle."""
+        now = time.monotonic()
+        for k in keys:
+            e = self.entries.get(k)
+            if e is not None:
+                e.tracker_seen = e.last_seen = now
+
+    def apply_gone(self, keys: list) -> None:
+        """El rastreador vio que estos textos ya no están: su traducción se va al momento."""
+        now = time.monotonic()
+        for k in keys:
+            if k in self.entries:
+                self._gone[k] = now + GONE_BLOCK
+                self._fade_out(k, now)
+        self.update()
 
     def clear(self) -> None:
         self.entries.clear()
+        self._fading.clear()
         self.update()
 
     def _expire_entries(self) -> None:
         now = time.monotonic()
-        old = [k for k, e in self.entries.items() if now - e.last_seen > self.persist]
+        old = [k for k, e in self.entries.items() if now - e.last_seen > self.persist and e.pending is None]
         for k in old:
-            del self.entries[k]
+            self._fade_out(k, now)
+        for k in [k for k, t in self._gone.items() if t < now]:
+            del self._gone[k]
         if old:
             self.update()
 
+    # ------------------------------------------------------------ animación
+    def _start_anim(self) -> None:
+        if not self._anim.isActive():
+            self._last_tick = time.monotonic()
+            self._anim.start()
+
+    def _tick(self) -> None:
+        now = time.monotonic()
+        dt = max(0.001, min(0.1, now - self._last_tick))
+        self._last_tick = now
+        busy = False
+        for e in list(self.entries.values()):
+            if e.pending is not None and e.pending_due <= now:
+                self._apply_pending(e, now)
+        for e in self.entries.values():
+            busy |= e.pending is not None
+            busy |= self._step_motion(e, now, dt)
+            busy |= e.visible_chars(now) < len(e.item.translation or "") or now - e.first_seen < FADE_IN
+        self._fading = [(e, t) for e, t in self._fading if now - t < FADE_OUT]
+        busy |= bool(self._fading)
+        self.update()
+        if not busy:
+            self._anim.stop()
+
+    @staticmethod
+    def _step_motion(e: _Entry, now: float, dt: float) -> bool:
+        """Acerca la posición dibujada a la real, adelantándose un poco si el texto se está moviendo."""
+        x, y, w, h = e.item.rect
+        lead = min(now - e.tracked_at, 0.08) if now - e.tracked_at < 0.25 else 0.0
+        tx, ty = x + e.vel[0] * lead, y + e.vel[1] * lead
+        sx, sy = e.shown[0], e.shown[1]
+        dx, dy = tx - sx, ty - sy
+        if abs(dx) > 300 or abs(dy) > 300:   # salto grande (otro sitio): directo
+            sx, sy = tx, ty
+        else:
+            k = min(1.0, dt * 22.0)          # ~45 ms para alcanzarlo
+            sx, sy = sx + dx * k, sy + dy * k
+        e.shown = [sx, sy, float(w), float(h)]
+        return abs(tx - sx) > 0.5 or abs(ty - sy) > 0.5
+
     def apply_style(self, cfg: OverlayConfig) -> None:
         self.cfg = cfg
+        SMOOTH[0] = getattr(cfg, "smooth", True)
         self.update()
 
     # ----------------------------------------------------------- helpers
@@ -386,37 +579,55 @@ class InplaceOverlay(OverlayBase):
         return QRectF((x - ox) / dpr, (y - oy) / dpr, w / dpr, h / dpr)
 
     def paintEvent(self, _event):
-        testing = time.monotonic() <= self._test_until
-        if not self.entries and not testing:
+        now = time.monotonic()
+        testing = now <= self._test_until
+        if not self.entries and not self._fading and not testing:
             return
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setRenderHint(QPainter.TextAntialiasing)
         dpr = self.devicePixelRatioF() or 1.0
-        items = [e.item for e in self.entries.values()]
-        boxes = [self._to_local(it.rect) for it in items]
-        for it, box in zip(items, boxes):
+        drawn: list[tuple[TranslatedItem, float, int]] = []   # (elemento en su posición dibujada, opacidad, letras)
+        for e in self.entries.values():
+            alpha = min(1.0, (now - e.first_seen) / FADE_IN) if SMOOTH[0] else 1.0
+            rect = tuple(int(round(v)) for v in e.shown)
+            drawn.append((replace(e.item, rect=rect), alpha, e.visible_chars(now)))
+        for e, t in self._fading:
+            alpha = max(0.0, 1.0 - (now - t) / FADE_OUT)
+            if alpha > 0:
+                rect = tuple(int(round(v)) for v in e.shown)
+                drawn.append((replace(e.item, rect=rect), alpha, e.visible_chars(now)))
+        boxes = [self._to_local(it.rect) for it, _, _ in drawn]
+        for (it, alpha, chars), box in zip(drawn, boxes):
             row = [b for b in boxes if b is not box
                    and min(b.bottom(), box.bottom()) - max(b.y(), box.y()) > 0.4 * min(b.height(), box.height())]
             # límite derecho: el siguiente texto de la misma fila (para no pisar botones vecinos)
             right = [b.x() - max(8.0, b.height() * 1.1) for b in row if b.x() > box.x()]  # sitio para iconos
             # límite izquierdo: el texto anterior de la fila (si hay que ensanchar, se gana sitio por ahí)
             left = [b.right() + 8.0 for b in row if b.x() < box.x()]
-            self._paint_item(p, it, dpr, min(right + [self.width() - 4.0]), max(left + [4.0]))
+            p.setOpacity(alpha)
+            self._paint_item(p, it, dpr, min(right + [self.width() - 4.0]), max(left + [4.0]), chars)
+        p.setOpacity(1.0)
         self._paint_test(p)
         p.end()
 
     def _paint_item(self, p: QPainter, item: TranslatedItem, dpr: float, right_limit: float,
-                    left_limit: float = 4.0) -> None:
+                    left_limit: float = 4.0, chars: int | None = None) -> None:
+        self._chars = chars  # letras visibles (la traducción se "escribe"); None = todas
         box = self._to_local(item.rect)
         text = item.translation or ""
         st = item.style
+        self._match = None
         if self.cfg.match_game_style and st is not None:
             bg = QColor(*st.bg)                      # opaco: tiene que tapar el texto original
             fg = QColor(*st.fg)
             if _contrast(bg, fg) < 3.0:
                 fg = QColor("white") if bg.lightnessF() < 0.5 else QColor("black")
             start_px = max(11, int(st.line_h / dpr * 0.8))  # misma altura que las letras del juego
+            if getattr(self.cfg, "match_font", True) and self.font_matcher is not None:
+                self._match = self.font_matcher.get(getattr(st, "sig", ""))
+                if self._match is not None:  # la fuente del juego (la más parecida): mismo alto de letra
+                    start_px = max(11, int(round(self._match.px_per_line * st.line_h / dpr)))
         else:
             bg = self._bg()
             bg.setAlphaF(max(0.92, bg.alphaF()))
@@ -497,13 +708,58 @@ class InplaceOverlay(OverlayBase):
         p.drawRoundedRect(target.adjusted(-pad, -pad * 0.3, pad, pad * 0.3), 5, 5)
         p.setFont(font)
         flags = (Qt.TextSingleLine if single else Qt.TextWordWrap) | Qt.AlignLeft | Qt.AlignTop
+        chars = getattr(self, "_chars", None)
+        if chars is not None and chars < len(text):
+            # Se está "escribiendo": el parche ya tiene su tamaño final y las letras van apareciendo
+            shadow = QColor(0, 0, 0, 150) if fg.lightnessF() > 0.5 else QColor(255, 255, 255, 110)
+            off = max(1.0, px / 22)
+            self._draw_partial(p, target.translated(off, off), font, text, chars, single, shadow)
+            self._draw_partial(p, target, font, text, chars, single, fg)
+            return
         shadow = QColor(0, 0, 0, 150) if fg.lightnessF() > 0.5 else QColor(255, 255, 255, 110)
         p.setPen(shadow)
         p.drawText(target.translated(max(1.0, px / 22), max(1.0, px / 22)), flags, text)
         p.setPen(fg)
         p.drawText(target, flags, text)
 
+    @staticmethod
+    def _draw_partial(p: QPainter, target: QRectF, font: QFont, text: str, chars: int, single: bool,
+                      color: QColor) -> None:
+        """Dibuja solo las primeras `chars` letras, pero con los saltos de línea del texto completo
+        (así las palabras no cambian de línea mientras se escriben)."""
+        layout = QTextLayout(text, font)
+        opt = QTextOption()
+        opt.setWrapMode(QTextOption.NoWrap if single else QTextOption.WordWrap)
+        layout.setTextOption(opt)
+        layout.beginLayout()
+        y = 0.0
+        lines = []
+        while True:
+            line = layout.createLine()
+            if not line.isValid():
+                break
+            line.setLineWidth(target.width() if not single else 100000)
+            line.setPosition(QPointF(0, y))
+            y += line.height()
+            lines.append((line.textStart(), line.textLength(), line.y(), line.ascent()))
+        layout.endLayout()
+        p.setFont(font)
+        p.setPen(color)
+        for start, length, ly, ascent in lines:
+            if start >= chars:
+                break
+            piece = text[start:min(start + length, chars)].rstrip("\n")
+            p.drawText(QPointF(target.x(), target.y() + ly + ascent), piece)
+
     def _font_px(self, px: int) -> QFont:
+        m = getattr(self, "_match", None)
+        if m is not None:
+            f = QFont(m.family)
+            f.setPixelSize(max(8, int(px)))
+            f.setBold(m.bold)
+            if abs(m.spacing - 100.0) > 1.0:
+                f.setLetterSpacing(QFont.PercentageSpacing, m.spacing)
+            return f
         f = QFont(self.cfg.font_family)
         f.setPixelSize(max(8, int(px)))
         f.setWeight(QFont.Medium)

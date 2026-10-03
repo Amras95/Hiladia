@@ -30,6 +30,11 @@ class TextStyle:
     fg: tuple[int, int, int]   # color de las letras (RGB)
     line_h: float              # altura de una línea en píxeles físicos
     lines: int = 1
+    sig: str = ""              # "firma" del estilo (tamaño + color): textos con la misma letra del juego
+    # Muestra para buscar la fuente del juego (solo las primeras veces que aparece cada estilo)
+    sample: object = field(default=None, compare=False, repr=False)
+    sample_ink_h: float = field(default=0.0, compare=False, repr=False)
+    sample_text: str = field(default="", compare=False, repr=False)
 
     def contrast(self) -> float:
         """Contraste WCAG entre letras y fondo (1 = invisible, 21 = negro sobre blanco)."""
@@ -52,6 +57,12 @@ class TranslatedItem:
     style: TextStyle | None = None
     live: bool = False        # traducción provisional de un texto que aún se está escribiendo
     stuck: bool = False       # el traductor no supo traducirlo: no se espera traducción (no es "pendiente")
+
+
+def style_signature(st: TextStyle) -> str:
+    """Textos del mismo tamaño y color suelen usar la misma letra (diálogos, nombres, menús…)."""
+    q = lambda c: "".join(f"{v // 48:x}" for c_ in [c] for v in c_)  # noqa: E731 - color en 6 niveles
+    return f"h{int(round(st.line_h / 6.0))}-fg{q(st.fg)}-bg{'d' if sum(st.bg) < 384 else 'l'}"
 
 
 def sample_style(img: np.ndarray, x: float, y: float, w: float, h: float, lines: int) -> TextStyle:
@@ -192,6 +203,8 @@ class TranslationPipeline:
         self.live_note = ""                      # motivo si la traducción en directo no está disponible
         # Devuelve False cuando el juego no está en primer plano (se pausa y se ocultan las traducciones)
         self.active_provider: Callable[[], bool] | None = None
+        self.font_samples = True                 # enviar muestras para imitar la letra del juego
+        self._sampled: dict[str, int] = {}       # estilo -> muestras enviadas
 
     # --------------------------------------------------------------- helpers
     CELL = 16  # tamaño de las zonas (en la miniatura de 320 px) para detectar cambios pequeños
@@ -309,6 +322,7 @@ class TranslationPipeline:
             if not keep_paragraph(text, self.cfg.min_chars, self.cfg.ignore_numeric):
                 continue
             x, y, pw, ph = par.bbox
+            icon = False
             if len(par.lines) == 1:
                 # Botones con el icono de su tecla delante ("[R] History"): el parche empieza tras el icono
                 # (si no, lo tapa) y la letra de la tecla que leyó el OCR no se traduce ("GOptions")
@@ -321,10 +335,23 @@ class TranslationPipeline:
                 text = clean
                 if shift:
                     x, pw = x + shift, pw - shift
+                icon = bool(had_key or shift)
             rect = (int(frame.left + x / scale), int(frame.top + y / scale),
                     max(1, int(pw / scale)), max(1, int(ph / scale)))
             style = sample_style(img, x, y, pw, ph, len(par.lines))
             style.line_h /= scale
+            style.sig = style_signature(style)
+            first = par.lines[0]
+            if (self.font_samples and self._sampled.get(style.sig, 0) < 3 and not icon
+                    and sum(c.isalpha() for c in first.text) >= 8):
+                from ..ui.fontmatch import ink_sample  # solo numpy/cv2: no necesita Qt
+
+                got = ink_sample(frame.image, (first.x / scale, first.y / scale, first.w / scale, first.h / scale),
+                                 style.fg, style.bg)
+                if got is not None:
+                    self._sampled[style.sig] = self._sampled.get(style.sig, 0) + 1
+                    style.sample, style.sample_ink_h = got
+                    style.sample_text = first.text.strip()
             if self.cfg.ignore_dimmed and style.contrast() < 2.5:
                 continue  # texto atenuado: suele ser el fondo detrás de un menú o un logotipo
             out.append((text, rect, style))

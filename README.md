@@ -155,10 +155,24 @@ La barra de estado indica cómo se está leyendo («Leyendo la ventana del juego
 - Todo se ajusta en *Ajustes → Traducción*: «Comprobar cambios cada», «Releer el texto siempre cada» (0 = solo al
   detectar cambios) y «Sensibilidad a cambios» (más bajo = detecta cambios más pequeños).
 
-### Texto que se mueve
+### Texto que se mueve, aparece o desaparece
 
-En el modo «Encima del texto», un rastreador busca cada texto unas 25 veces por segundo alrededor de su última
-posición y mueve la traducción con él, sin esperar al OCR. Se puede desactivar en *Ajustes → Apariencia*.
+En el modo «Encima del texto», un rastreador busca cada texto unas 30 veces por segundo alrededor de su última
+posición:
+
+- Si se **mueve**, la traducción se desliza con él (se dibuja a 60 fps y se adelanta un poco al movimiento).
+- Si **desaparece** (se cierra el diálogo, pasa a la frase siguiente), la traducción se va en una décima de segundo.
+- Mientras el juego **escribe** el texto letra a letra, la traducción provisional cambia como mucho una vez cada
+  0,7 s, la completa espera un momento a que el texto termine y aparece «escribiéndose», con un fundido suave.
+  Se puede desactivar en *Ajustes → Apariencia → Transiciones suaves*.
+
+### La letra del juego
+
+Con *Ajustes → Apariencia → «Imitar la letra del juego»*, la app compara cada estilo de texto del juego
+(diálogos, menús…) con las fuentes instaladas en Windows —forma de las letras, grosor del trazo y anchura— y usa
+la más parecida, con el mismo alto de letra y un espaciado que iguala el ancho. La búsqueda tarda unos segundos
+la primera vez y se guarda por juego. No se «fabrica» una fuente con letras recortadas de la pantalla, porque
+la traducción necesita letras que casi nunca salen en el original (á, ñ, ¿…) y quedaría a trozos.
 
 ### Que se vea en Discord, OBS o grabaciones
 
