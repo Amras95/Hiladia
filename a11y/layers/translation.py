@@ -41,6 +41,10 @@ class TextStyle:
     plate_anchor: tuple = field(default=(), compare=False, repr=False)  # posición del texto al sacarlo
     plate_busy: float = field(default=0.0, compare=False, repr=False)   # cuánto dibujo tiene ese fondo
     plate_alpha: object = field(default=None, compare=False, repr=False)  # dónde estaban las letras (0-255)
+    # Icono de la tecla delante del botón ("[R] History"): dónde está y su imagen, para recolocarlo si la
+    # traducción es más larga y no cabe ("Reproducción automática")
+    icon_rect: tuple = field(default=(), compare=False, repr=False)
+    icon_img: object = field(default=None, compare=False, repr=False)
 
     def contrast(self) -> float:
         """Contraste WCAG entre letras y fondo (1 = invisible, 21 = negro sobre blanco)."""
@@ -99,10 +103,19 @@ class GameTitle:
     def __bool__(self) -> bool:
         return bool(self.words)
 
+    def _known(self, tok: str) -> bool:
+        if tok in self.words:
+            return True
+        if len(tok) < 6:
+            return False
+        # el OCR lee mal las letras adornadas del logotipo ("NESTTGATIONS" por "INVESTIGATIONS")
+        return any(abs(len(w) - len(tok)) <= 3 and SequenceMatcher(None, w, tok).ratio() >= 0.75
+                   for w in self.words if len(w) >= 6)
+
     def matches(self, text: str) -> bool:
         """¿Es (un trozo de) el logotipo? Todas sus palabras son del título: "Ace", "INVESTIGATIONS"…"""
         toks = _TITLE_TOKEN.findall(text.casefold())
-        if not toks or len(toks) > 8 or not all(t in self.words for t in toks):
+        if not toks or len(toks) > 8 or not all(self._known(t) for t in toks):
             return False
         if len(toks) == 1:
             # una palabra suelta: solo si no es una palabra corriente ("New", "Game", "The"…)
@@ -111,6 +124,18 @@ class GameTitle:
             f = word_frequency(toks[0], self.lang)
             return len(toks[0]) >= 3 and (f is None or f < 5.0)
         return True
+
+
+def looks_like_logo(text: str, line_h: float, median_h: float) -> bool:
+    """Letras grandes, en mayúsculas y pocas palabras, mucho más altas que el resto del texto en pantalla:
+    parte de un logotipo (subtítulo del juego), no un texto que haya que traducir."""
+    letters = [c for c in text if c.isalpha()]
+    if len(letters) < 4 or len(text.split()) > 4:
+        return False
+    upper = sum(c.isupper() for c in letters) / len(letters)
+    if line_h >= 2.2 * median_h:
+        return True  # enorme: el logotipo ("Ace Miles Edgeworth")
+    return upper >= 0.85 and line_h >= 1.3 * median_h
 
 
 def style_signature(st: TextStyle) -> str:
@@ -180,6 +205,52 @@ def _small_gray(img: np.ndarray) -> np.ndarray:
     return cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.int16)
 
 
+def _icon_before(img: np.ndarray, x: float, y: float, h: float) -> float | None:
+    """¿Hay un icono de tecla (cuadrado relleno) justo a la izquierda de la caja del OCR? Devuelve dónde
+    empieza, o None. (A veces el OCR deja el icono fuera de la caja del texto: "[R] History".)"""
+    H, W = img.shape[:2]
+    y0, y1 = max(0, int(y)), min(H, int(y + h))
+    x1 = int(x)
+    x0 = max(0, int(x - 1.8 * h))
+    if y1 - y0 < 6 or x1 - x0 < 6:
+        return None
+    gray = img[y0:y1, x0:x1].astype(np.float32)
+    gray = gray.mean(axis=2) if gray.ndim == 3 else gray
+    bg = float(np.median(gray))
+    ink = (np.abs(gray - bg) > 40).mean(axis=0)
+    cols = np.where(ink > 0.5)[0]           # columnas casi llenas: el cuadradito de la tecla
+    if cols.size == 0:
+        return None
+    end = cols[-1]
+    start = end
+    while start > 0 and ink[start - 1] > 0.3:
+        start -= 1
+    width = end - start + 1
+    bh = y1 - y0
+    if not (0.45 * bh <= width <= 1.4 * bh) or (x1 - x0 - 1 - end) > 0.6 * bh:
+        return None
+    return float(x0 + start)
+
+
+def _icon_left_edge(img: np.ndarray, x: float, y: float, h: float) -> float:
+    """Borde izquierdo real del icono de la tecla: se sigue la tinta hacia la izquierda desde donde empezaba
+    la caja del OCR (que a veces deja el icono cortado)."""
+    H, W = img.shape[:2]
+    y0, y1 = max(0, int(y)), min(H, int(y + h))
+    if y1 - y0 < 4:
+        return x
+    gray = img[y0:y1].astype(np.float32)
+    gray = gray.mean(axis=2) if gray.ndim == 3 else gray
+    xi = int(x)
+    ref = float(np.median(gray[:, max(0, xi - int(2 * h)):max(1, xi - int(1.6 * h))])) if xi > 2 * h else None
+    if ref is None:
+        return x
+    limit = max(0, xi - int(1.5 * h))
+    while xi > limit and (np.abs(gray[:, xi - 1] - ref) > 40).mean() > 0.04:
+        xi -= 1
+    return float(xi)
+
+
 def _gap_after_icon(img: np.ndarray, x: float, y: float, w: float, h: float,
                     need_filled: bool = False) -> float | None:
     """Distancia desde `x` hasta donde empieza el texto tras el icono de una tecla ("[R] History").
@@ -201,8 +272,9 @@ def _gap_after_icon(img: np.ndarray, x: float, y: float, w: float, h: float,
     min_gap = max(3, int(bh * (0.2 if need_filled else 0.12)))
     limit = int((x1 - x0) * 0.5)
     start, run = None, 0
+    speck = 0.08 if need_filled else 0.04   # motas sueltas de una columna no son un icono
     for i in range(limit):
-        if ink[i] > 0.04:
+        if ink[i] > speck:
             if start is not None and run >= min_gap:
                 block = ink[start:i - run]
                 if need_filled and not (0.45 * bh <= len(block) <= 1.4 * bh and float(block.mean()) >= 0.5):
@@ -438,43 +510,64 @@ class TranslationPipeline:
             img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
         lines = filter_lines(self.ocr.recognize(img), self.cfg.min_confidence)
         for line in lines:  # color de fondo de cada línea: separa placas de nombre, botones, etc.
-            line.bg = sample_style(img, line.x, line.y, line.w, line.h, 1).bg
+            st1 = sample_style(img, line.x, line.y, line.w, line.h, 1)
+            line.bg, line.fg = st1.bg, st1.fg
         out = []
         for par in group_lines(lines, cjk=self.cjk):
             text = par.text
             if not keep_paragraph(text, self.cfg.min_chars, self.cfg.ignore_numeric):
                 continue
             x, y, pw, ph = par.bbox
-            icon = False
+            icon_box = None
             if len(par.lines) == 1:
                 # Botones con el icono de su tecla delante ("[R] History"): el parche empieza tras el icono
                 # (si no, lo tapa) y la letra de la tecla que leyó el OCR no se traduce ("GOptions")
                 clean, had_key = strip_keycap(text, self.cfg.source_lang)
                 shift = _gap_after_icon(img, x, y, pw, ph, need_filled=not had_key) \
                     if (had_key or is_label(text)) else None
+                found_gap = shift is not None
                 if shift is None and had_key:
                     removed = max(1, len(text) - len(clean))
                     shift = min(pw * 0.4, pw * removed / max(1, len(text)) * 1.25)
                 text = clean
+                if not shift and is_label(text):
+                    # el OCR dejó el icono fuera de la caja (o solo un trozo dentro): se busca un poco más a la izquierda
+                    ext = max(0.0, x - 1.2 * ph)
+                    g = _gap_after_icon(img, ext, y, pw + (x - ext), ph, need_filled=True)
+                    if g is not None and ext + g >= x - 2:
+                        left = _icon_left_edge(img, ext + 2, y, ph) if ext > 0 else ext
+                        left = min(left, _icon_before(img, x, y, ph) or left)
+                        start = ext + g
+                        icon_box = (left, y, start - left, ph)
+                        pw, x = pw - (start - x), start   # el texto empieza después del icono
                 if shift:
+                    if found_gap:
+                        # dónde empieza de verdad el icono (el OCR a veces lo corta por la izquierda)
+                        left = _icon_left_edge(img, x, y, ph)
+                        icon_box = (left, y, x + shift - left, ph)
                     x, pw = x + shift, pw - shift
-                icon = bool(had_key or shift)
             rect = (int(frame.left + x / scale), int(frame.top + y / scale),
                     max(1, int(pw / scale)), max(1, int(ph / scale)))
             style = sample_style(img, x, y, pw, ph, len(par.lines))
             style.line_h /= scale
             style.sig = style_signature(style)
+            if icon_box is not None:
+                ix, iy, iw, ih = icon_box
+                style.icon_rect = (int(frame.left + ix / scale), int(frame.top + iy / scale),
+                                   max(1, int(iw / scale)), max(1, int(ih / scale)))
             first = par.lines[0]
-            if (self.font_samples and self._sampled.get(style.sig, 0) < 3 and not icon
-                    and sum(c.isalpha() for c in first.text) >= 8):
+            one = len(par.lines) == 1   # una línea: su caja ya sin el icono de la tecla
+            sample_text = text if one else first.text
+            if (self.font_samples and self._sampled.get(style.sig, 0) < 3
+                    and sum(c.isalpha() for c in sample_text) >= 6):
                 from ..ui.fontmatch import ink_sample  # solo numpy/cv2: no necesita Qt
 
-                got = ink_sample(frame.image, (first.x / scale, first.y / scale, first.w / scale, first.h / scale),
-                                 style.fg, style.bg)
+                box = (x, y, pw, ph) if one else (first.x, first.y, first.w, first.h)
+                got = ink_sample(frame.image, tuple(v / scale for v in box), style.fg, style.bg)
                 if got is not None:
                     self._sampled[style.sig] = self._sampled.get(style.sig, 0) + 1
                     style.sample, style.sample_ink_h = got
-                    style.sample_text = first.text.strip()
+                    style.sample_text = sample_text.strip()
             if self.cfg.ignore_dimmed and style.contrast() < 2.5:
                 continue  # texto atenuado: suele ser el fondo detrás de un menú o un logotipo
             out.append((text, rect, style))
@@ -549,6 +642,12 @@ class TranslationPipeline:
             for k in keys:
                 if k not in self._translations and self.game_title.matches(k):
                     self._translations[k] = k  # igual que el original: no se tapa ni se pide traducción
+        heights = sorted(st.line_h for _, _, st in detected if st is not None)
+        if len(heights) >= 3:
+            median_h = heights[len(heights) // 4]  # el texto "normal" de la pantalla (menús, botones)
+            for k, (_, _, st) in zip(keys, detected):
+                if k not in self._translations and st is not None and looks_like_logo(k, st.line_h, median_h):
+                    self._translations[k] = k  # rótulo del logotipo ("PROSECUTOR'S GAMBIT"): no se traduce
         unknown = [k for k in keys if k not in self._translations]
         if unknown:
             self._translations.update(self.service.cached(unknown))
@@ -668,14 +767,31 @@ class TranslationPipeline:
             st = it.style
             if it.translation is None or st is None:
                 continue
+            region = it.rect
+            if st.icon_rect:
+                # el icono también se borra del fondo: se vuelve a dibujar donde quepa el texto traducido
+                ix, iy, iw, ih = st.icon_rect
+                x0, y0 = min(ix, it.rect[0]), min(iy, it.rect[1])
+                x1 = max(ix + iw, it.rect[0] + it.rect[2])
+                y1 = max(iy + ih, it.rect[1] + it.rect[3])
+                region = (x0, y0, x1 - x0, y1 - y0)
+                lx, ly = ix - frame.left, iy - frame.top
+                if lx >= 0 and ly >= 0 and lx + iw <= frame.image.shape[1] and ly + ih <= frame.image.shape[0]:
+                    st.icon_img = np.ascontiguousarray(frame.image[ly:ly + ih, lx:lx + iw, :3]).copy()
+                else:  # sin su imagen no se podría volver a dibujar: se deja el icono del juego como está
+                    st.icon_rect, region = (), it.rect
             cached = self._plates.get(it.key)
-            if (cached is not None and all(abs(a - b) <= 3 for a, b in zip(cached[0], it.rect))
+            if (cached is not None and all(abs(a - b) <= 3 for a, b in zip(cached[0], region))
                     and _plate_still_valid(cached[1], cached[2], frame)):
                 _, plate, prect, bz, alpha = cached
             else:
-                local = (it.rect[0] - frame.left, it.rect[1] - frame.top, it.rect[2], it.rect[3])
+                local = (region[0] - frame.left, region[1] - frame.top, region[2], region[3])
+                erase = None
+                if st.icon_rect:
+                    ix, iy, iw, ih = st.icon_rect
+                    erase = [(ix - frame.left, iy - frame.top, iw, ih)]  # el icono, entero
                 try:
-                    got = clean_plate(frame.image, local, st.fg, st.bg, st.line_h, with_alpha=True)
+                    got = clean_plate(frame.image, local, st.fg, st.bg, st.line_h, with_alpha=True, erase=erase)
                 except Exception:
                     log.debug("No se pudo limpiar el fondo", exc_info=True)
                     got = None
@@ -683,7 +799,7 @@ class TranslationPipeline:
                     continue
                 plate, (px, py, pw, ph), alpha = got
                 prect, bz = (px + frame.left, py + frame.top, pw, ph), busy(plate)
-            keep[it.key] = (it.rect, plate, prect, bz, alpha)
+            keep[it.key] = (region, plate, prect, bz, alpha)
             st.plate, st.plate_rect, st.plate_anchor, st.plate_busy = plate, prect, it.rect[:2], bz
             st.plate_alpha = alpha
         self._plates = keep

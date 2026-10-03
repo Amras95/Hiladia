@@ -162,7 +162,7 @@ def test_font_matcher_runs_in_background_and_reuses_similar_styles():
     assert got and got[0] is not None and "Serif" in got[0].family
     assert time.perf_counter() - t0 < 5
     assert m.get("h11-fgfff-bgd") is got[0]      # estilo parecido (mismo color): al instante
-    assert m.get("h11-fg000-bgl") is None         # otro color: se busca aparte
+    assert m.get("h11-fg000-bgl") is got[0]       # otro color: mientras se busca, la letra del juego
 
 
 def test_menu_labels_appear_at_once(monkeypatch):

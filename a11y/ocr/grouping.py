@@ -79,10 +79,12 @@ def merge_row_segments(lines: list[OcrLine]) -> list[OcrLine]:
             if v_overlap >= 0.5 * h and -0.5 * h <= gap <= 1.2 * h:
                 if gap > 0.25 * h and _is_label(m.text) and _is_label(line.text):
                     continue  # botones en fila ("History", "Autoplay", "Options"), no una frase partida
+                if gap > 0.5 * h and m.fg is not None and line.fg is not None and _color_dist(m.fg, line.fg) > 70:
+                    continue  # otro color: el nombre de quien habla junto a su frase (historial)
                 target = m
                 break
         if target is None:
-            merged.append(OcrLine(line.text, line.x, line.y, line.w, line.h, line.confidence, line.bg))
+            merged.append(OcrLine(line.text, line.x, line.y, line.w, line.h, line.confidence, line.bg, line.fg))
             continue
         x1 = max(target.x + target.w, line.x + line.w)
         y0, y1 = min(target.y, line.y), max(target.y + target.h, line.y + line.h)
@@ -100,6 +102,8 @@ def _belongs(par: Paragraph, line: OcrLine) -> bool:
         return False  # tamaños de letra muy distintos -> elementos distintos
     if last.bg is not None and line.bg is not None and _color_dist(last.bg, line.bg) > 60:
         return False  # fondos distintos: p. ej. la placa del nombre y el cuadro de diálogo
+    if last.fg is not None and line.fg is not None and _color_dist(last.fg, line.fg) > 90:
+        return False  # letras de otro color: el nombre (dorado) encima de su frase (blanca)
     gap = line.y - (last.y + last.h)
     if not -0.35 * h <= gap <= 0.6 * h:
         return False

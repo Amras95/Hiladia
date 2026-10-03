@@ -296,7 +296,7 @@ if Signal is not None:
             except Exception:
                 log.warning("No se pudieron guardar las fuentes", exc_info=True)
 
-        def get(self, sig: str) -> FontMatch | None:
+        def get(self, sig: str, allow_any: bool = True) -> FontMatch | None:
             """La de ese estilo o, mientras se busca, la de un estilo del mismo color y tamaño parecido."""
             if not sig:
                 return None
@@ -305,7 +305,19 @@ if Signal is not None:
             h, rest = _sig_parts(sig)
             near = [(abs(h2 - h), m) for k, m in self.matches.items() if m is not None
                     for h2, rest2 in [_sig_parts(k)] if rest2 == rest and abs(h2 - h) <= 3]
-            return min(near, key=lambda x: x[0])[1] if near else None
+            if near:
+                return min(near, key=lambda x: x[0])[1]
+            if not allow_any:
+                return None
+            # Ningún estilo parecido aún: la letra que más usa este juego (mejor eso que la de Windows, que
+            # desentona: los juegos suelen usar una o dos fuentes para todo)
+            found = [m for m in self.matches.values() if m is not None]
+            if not found:
+                return None
+            from collections import Counter
+
+            fam, _ = Counter((m.family, m.bold) for m in found).most_common(1)[0]
+            return max((m for m in found if (m.family, m.bold) == fam), key=lambda m: m.score)
 
         def offer(self, sig: str, sample, ink_h: float, line_h: float, text: str) -> None:
             """Una muestra de un estilo de texto del juego. Solo se busca una vez por estilo."""

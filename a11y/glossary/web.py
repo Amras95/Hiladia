@@ -23,6 +23,7 @@ log = logging.getLogger(__name__)
 WIKIDATA_API = "https://www.wikidata.org/w/api.php"
 USER_AGENT = "AriadnaGuide/0.5 (accessibility overlay for games; https://github.com/)"
 P_CHARACTERS, P_SERIES, P_FRANCHISE, P_FANDOM, P_GENDER = "P674", "P179", "P8345", "P4073", "P21"
+P_PARTS = "P527"  # "tiene partes": los juegos de una colección
 # sexo o género en Wikidata: mujer, mujer trans / hombre, hombre trans
 GENDER_IDS = {"Q6581072": "f", "Q1052281": "f", "Q6581097": "m", "Q2449503": "m"}
 FANDOM_CATEGORIES = ("Characters", "Locations", "Places", "Organizations", "Groups", "Terminology", "Concepts",
@@ -49,6 +50,7 @@ class GameInfo:
     label: str = ""
     fandom_wikis: list[str] = field(default_factory=list)
     terms: list[WebTerm] = field(default_factory=list)
+    titles: list[str] = field(default_factory=list)  # nombres del juego, sus partes y su saga (logotipos)
 
 
 def clean_game_title(title: str) -> str:
@@ -170,7 +172,12 @@ class GameLookup:
             info.qid, info.label = found
             game = self.entities([info.qid]).get(info.qid, {})
             parents = self.claim_values(game, P_SERIES) + self.claim_values(game, P_FRANCHISE)
-            related = {info.qid: game, **(self.entities(parents) if parents else {})}
+            parts = self.claim_values(game, P_PARTS)[:12]
+            related = {info.qid: game, **(self.entities(parents + parts) if parents or parts else {})}
+            for ent in related.values():  # el logotipo de cada juego de la colección no se traduce
+                name = self._label(ent, "en") or self._label(ent, self.src)
+                if name and name not in info.titles:
+                    info.titles.append(name)
             char_ids: list[str] = []
             for ent in related.values():
                 char_ids += self.claim_values(ent, P_CHARACTERS)

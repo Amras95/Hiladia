@@ -44,19 +44,28 @@ def text_mask(crop_bgr: np.ndarray, fg_rgb, bg_rgb, line_h: float,
     big = (dev > thr) & keep
     side = 1.0 if float(lum[big].sum()) >= 0 else -1.0
     mask = big & (lum * side > 0)
+    # Contorno y sombra de las letras (más oscuros si la letra es clara, o al revés): pegados a la letra,
+    # también se borran; si no, quedan "fantasmas" (rayas, manchas) donde estaba el texto original
+    if mask.any():
+        reach = max(2, int(round(line_h * 0.12)))
+        near = cv2.dilate(mask.astype(np.uint8), cv2.getStructuringElement(
+            cv2.MORPH_ELLIPSE, (2 * reach + 1, 2 * reach + 1))).astype(bool)
+        mask |= near & (dev > 0.5 * thr)
     mask = ((mask & keep).astype(np.uint8)) * 255
     if not mask.any():
         return None
-    grow = max(2, int(round(line_h * 0.07)))  # borde suavizado y sombra pegada a la letra
+    grow = max(2, int(round(line_h * 0.09)))  # borde suavizado de la letra
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * grow + 1, 2 * grow + 1))
     return cv2.dilate(mask, kernel)
 
 
-def clean_plate(img_bgr: np.ndarray, rect: Rect, fg_rgb, bg_rgb, line_h: float, with_alpha: bool = False):
+def clean_plate(img_bgr: np.ndarray, rect: Rect, fg_rgb, bg_rgb, line_h: float, with_alpha: bool = False,
+                erase: list[Rect] | None = None):
     """Copia del fondo de `rect` (coordenadas de la imagen) sin las letras, con un margen alrededor.
 
     Devuelve (imagen BGR, rectángulo que cubre) o None si no se puede (poco contraste, zona vacía…).
     Con `with_alpha`, también la máscara de lo rellenado (0 = fondo copiado tal cual, 255 = donde había letras).
+    `erase`: zonas (en coordenadas de la imagen) que se borran enteras, p. ej. el icono de la tecla.
     """
     import cv2
 
@@ -69,7 +78,12 @@ def clean_plate(img_bgr: np.ndarray, rect: Rect, fg_rgb, bg_rgb, line_h: float, 
         return None
     crop = np.ascontiguousarray(img_bgr[y0:y1, x0:x1, :3])
     mask = text_mask(crop, fg_rgb, bg_rgb, line_h, (x - x0, y - y0, w, h))
-    if mask is None:
+    if erase:
+        mask = np.zeros(crop.shape[:2], np.uint8) if mask is None else mask
+        pad = max(2, int(line_h * 0.08))
+        for ex, ey, ew, eh in erase:
+            mask[max(0, ey - y0 - pad):max(0, ey - y0 + eh + pad), max(0, ex - x0 - pad):max(0, ex - x0 + ew + pad)] = 255
+    if mask is None or not mask.any():
         return None
     if mask.mean() > 255 * 0.75:
         return None  # casi todo "parece letra": el fondo no se puede reconstruir bien

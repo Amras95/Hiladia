@@ -17,6 +17,7 @@ class OcrLine:
     h: float
     confidence: float = 1.0
     bg: tuple[int, int, int] | None = None  # color de fondo alrededor (para separar bloques distintos)
+    fg: tuple[int, int, int] | None = None  # color de las letras (el nombre del personaje suele ir en otro)
 
 
 class OcrEngine(ABC):

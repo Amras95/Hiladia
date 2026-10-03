@@ -442,7 +442,7 @@ class MainWindow(QMainWindow):
         fan_index = FanIndex(self._fan_packs(), min_rank)
         community = self._community_setup()
         info = self.glossary.web_info(self.cfg.glossary.game) or {}
-        titles = [self.game_title(), info.get("label", ""), info.get("query", "")]
+        titles = [self.game_title(), info.get("label", ""), info.get("query", ""), *(info.get("titles") or [])]
         ocfg = self.cfg.overlay
         make_plates = ocfg.mode == "inplace" and ocfg.match_game_style and ocfg.natural_background
         speech = True  # anotar diálogos y personajes (barato); la lectura solo si está activada
@@ -1084,7 +1084,12 @@ class MainWindow(QMainWindow):
 
         def done(info) -> None:
             n = self.glossary.add_web_terms(game, info.terms, {"query": info.query, "qid": info.qid,
-                                                              "label": info.label, "wikis": info.fandom_wikis})
+                                                              "label": info.label, "wikis": info.fandom_wikis,
+                                                              "titles": getattr(info, "titles", [])})
+            pipeline = getattr(self.worker, "pipeline", None) if self.worker is not None else None
+            if pipeline is not None and getattr(info, "titles", None):
+                pipeline.game_title = GameTitle([self.game_title(), info.label, *info.titles],
+                                                self.cfg.translation.source_lang)
             people = {t.term: t.gender for t in info.terms if getattr(t, "gender", "")}
             if people:
                 from ..voice import SpeakerBook

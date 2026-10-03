@@ -623,8 +623,18 @@ class InplaceOverlay(OverlayBase):
             if alpha > 0:
                 rect = tuple(int(round(v)) for v in e.shown)
                 drawn.append((replace(e.item, rect=rect), alpha, e.visible_chars(now)))
+        # Botones con icono de tecla cuyo fondo se ha limpiado: se recolocan icono y texto (fila entera)
+        icon_items = [d for d in drawn if self._icon_ready(d[0])]
+        if icon_items:
+            ids = {id(d[0]) for d in icon_items}
+            others = [self._to_local(d[0].rect) for d in drawn if id(d[0]) not in ids]
+            self._paint_icon_rows(p, icon_items, dpr, others)
+            done = {id(d[0]) for d in icon_items}
+            drawn = [d for d in drawn if id(d[0]) not in done] + [(d[0], 0.0, 0) for d in icon_items]
         boxes = [self._to_local(it.rect) for it, _, _ in drawn]
         for (it, alpha, chars), box in zip(drawn, boxes):
+            if alpha <= 0.0:
+                continue  # ya dibujado (fila de botones); sigue contando como vecino de los demás
             row = [b for b in boxes if b is not box
                    and min(b.bottom(), box.bottom()) - max(b.y(), box.y()) > 0.4 * min(b.height(), box.height())]
             # límite derecho: el siguiente texto de la misma fila (para no pisar botones vecinos)
@@ -636,6 +646,101 @@ class InplaceOverlay(OverlayBase):
         p.setOpacity(1.0)
         self._paint_test(p)
         p.end()
+
+    # ------------------------------------------------------- filas de botones con icono
+    def _icon_ready(self, item: TranslatedItem) -> bool:
+        st = item.style
+        return (st is not None and getattr(st, "icon_img", None) is not None and bool(getattr(st, "icon_rect", ()))
+                and self._plate_for(item) is not None)
+
+    def _label_font(self, item: TranslatedItem, dpr: float) -> tuple[QFont, QColor]:
+        st = item.style
+        self._match = None
+        fg = QColor(*st.fg)
+        bg = QColor(*st.bg)
+        if _contrast(bg, fg) < 3.0:
+            fg = QColor("white") if bg.lightnessF() < 0.5 else QColor("black")
+        px = max(11, int(st.line_h / dpr * 0.8))
+        if getattr(self.cfg, "match_font", True) and self.font_matcher is not None:
+            self._match = self.font_matcher.get(getattr(st, "sig", ""), allow_any=False)
+            if self._match is not None:
+                px = max(11, int(round(self._match.px_per_line * st.line_h / dpr)))
+        # que las letras no sean más altas que las del botón original
+        box_h = item.rect[3] / dpr
+        while px > 10 and QFontMetrics(self._font_px(px)).height() > box_h * 1.05:
+            px -= 1
+        return self._font_px(px), fg
+
+    def _paint_icon_rows(self, p: QPainter, items: list, dpr: float, others: list | None = None) -> None:
+        """«[R] Historial  [O] Reproducción automática»: si la traducción es más larga que el original, la fila
+        se recoloca hacia la izquierda (iconos incluidos) en vez de apretar el texto o pisar el botón de al lado.
+        Los iconos se borran de su sitio (fondo limpio) y se vuelven a dibujar junto a su texto."""
+        rows: list[list] = []
+        for d in sorted(items, key=lambda d: d[0].rect[1]):
+            box = self._to_local(d[0].rect)
+            for row in rows:
+                rb = self._to_local(row[0][0].rect)
+                if min(rb.bottom(), box.bottom()) - max(rb.y(), box.y()) > 0.4 * min(rb.height(), box.height()):
+                    row.append(d)
+                    break
+            else:
+                rows.append([d])
+        for row in rows:
+            row.sort(key=lambda d: d[0].rect[0])
+            layout = []
+            for it, alpha, _ in row:
+                font, fg = self._label_font(it, dpr)
+                match = self._match
+                icon = self._to_local(it.style.icon_rect)
+                text_box = self._to_local(it.rect)
+                gap = max(3.0, text_box.x() - icon.right())
+                width = QFontMetrics(font).horizontalAdvance(it.translation or "")
+                layout.append([it, alpha, font, fg, match, icon, text_box, gap, width])
+            # de derecha a izquierda, desde donde acababa el último botón (o el borde de la pantalla)
+            right = min(max(L[6].right() for L in layout), self.width() - 6.0)
+            spacing = [max(14.0, layout[i + 1][5].x() - layout[i][6].right()) for i in range(len(layout) - 1)]
+            # lo que hay a la izquierda de la fila (otros textos) no se puede pisar: si no cabe, letra más pequeña
+            first_box = layout[0][5]
+            left_wall = max([b.right() + 14.0 for b in (others or []) if b.right() <= first_box.x() + 2
+                             and min(b.bottom(), first_box.bottom()) - max(b.y(), first_box.y()) > 0.3 * first_box.height()]
+                            + [4.0])
+            for _ in range(8):
+                need = sum(L[8] + L[7] + L[5].width() for L in layout) + sum(
+                    max(14.0, layout[i + 1][5].x() - layout[i][6].right()) for i in range(len(layout) - 1))
+                if right - need >= left_wall:
+                    break
+                for L in layout:  # un poco más pequeñas todas, hasta que quepan
+                    f = QFont(L[2])
+                    f.setPixelSize(max(9, int(f.pixelSize() * 0.92)))
+                    L[2] = f
+                    L[8] = QFontMetrics(f).horizontalAdvance(L[0].translation or "")
+            x_right = right
+            for i in range(len(layout) - 1, -1, -1):
+                it, alpha, font, fg, match, icon, text_box, gap, width = layout[i]
+                text_x = min(text_box.x(), x_right - width)       # solo se mueve si no cabe
+                icon_x = text_x - gap - icon.width()
+                layout[i] += [text_x, icon_x]
+                x_right = icon_x - (spacing[i - 1] if i > 0 else 0)
+            for it, alpha, font, fg, match, icon, text_box, gap, width, text_x, icon_x in layout:
+                p.setOpacity(alpha)
+                qimg, where, _busy = self._plate_for(it)
+                p.drawImage(where, qimg)                          # fondo sin el icono ni el texto original
+            for it, alpha, font, fg, match, icon, text_box, gap, width, text_x, icon_x in layout:
+                p.setOpacity(alpha)
+                arr = it.style.icon_img
+                img = QImage(arr.data, arr.shape[1], arr.shape[0], int(arr.strides[0]), QImage.Format_BGR888)
+                p.drawImage(QRectF(icon_x, icon.y(), icon.width(), icon.height()), img)
+                self._match = match
+                p.setFont(font)
+                target = QRectF(text_x, text_box.y() - text_box.height() * 0.2, width + 4, text_box.height() * 1.4)
+                flags = Qt.TextSingleLine | Qt.AlignLeft | Qt.AlignVCenter
+                shadow = QColor(0, 0, 0, 150) if fg.lightnessF() > 0.5 else QColor(255, 255, 255, 110)
+                p.setPen(shadow)
+                p.drawText(target.translated(1, 1), flags, it.translation or "")
+                p.setPen(fg)
+                p.drawText(target, flags, it.translation or "")
+        p.setOpacity(1.0)
+        self._match = None
 
     def _paint_item(self, p: QPainter, item: TranslatedItem, dpr: float, right_limit: float,
                     left_limit: float = 4.0, chars: int | None = None) -> None:
@@ -652,7 +757,10 @@ class InplaceOverlay(OverlayBase):
                 fg = QColor("white") if bg.lightnessF() < 0.5 else QColor("black")
             start_px = max(11, int(st.line_h / dpr * 0.8))  # misma altura que las letras del juego
             if getattr(self.cfg, "match_font", True) and self.font_matcher is not None:
-                self._match = self.font_matcher.get(getattr(st, "sig", ""))
+                # para las frases, si su estilo aún no tiene fuente, la que más usa el juego; los botones suelen
+                # llevar otra, así que esos esperan a la suya
+                self._match = self.font_matcher.get(getattr(st, "sig", ""),
+                                                    allow_any=getattr(item, "role", "") == "dialogue")
                 if self._match is not None:  # la fuente del juego (la más parecida): mismo alto de letra
                     start_px = max(11, int(round(self._match.px_per_line * st.line_h / dpr)))
         else:
