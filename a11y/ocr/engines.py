@@ -1,0 +1,187 @@
+"""Motores OCR disponibles. Todos devuelven líneas con su caja en píxeles de la imagen."""
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import logging
+import shutil
+import threading
+
+import numpy as np
+
+from ..platform import IS_WINDOWS
+from .base import CJK_LANGS, OcrEngine, OcrLine
+
+log = logging.getLogger(__name__)
+
+
+class RapidOcrEngine(OcrEngine):
+    """PaddleOCR vía ONNX: offline, rápido en CPU, muy bueno con inglés y chino."""
+
+    name = "rapidocr"
+    label = "RapidOCR (offline · inglés/chino)"
+
+    def __init__(self):
+        self._engine = None
+        self._lock = threading.Lock()
+
+    @classmethod
+    def available(cls) -> bool:
+        return importlib.util.find_spec("rapidocr_onnxruntime") is not None
+
+    def supports(self, lang: str) -> bool:
+        return lang in ("auto", "en", "zh-CN", "zh-TW")
+
+    def warmup(self) -> None:
+        with self._lock:
+            if self._engine is None:
+                from rapidocr_onnxruntime import RapidOCR
+
+                self._engine = RapidOCR()
+
+    def recognize(self, image_bgr: np.ndarray) -> list[OcrLine]:
+        self.warmup()
+        result, _elapse = self._engine(image_bgr, use_cls=False)  # el texto de juegos casi nunca está girado
+        lines: list[OcrLine] = []
+        for box, text, score in result or []:
+            pts = np.asarray(box, dtype=np.float32)
+            x0, y0 = pts.min(axis=0)
+            x1, y1 = pts.max(axis=0)
+            lines.append(OcrLine(str(text), float(x0), float(y0), float(x1 - x0), float(y1 - y0), float(score)))
+        return lines
+
+
+_WIN_LANG = {"auto": "en", "en": "en-US", "ja": "ja", "ko": "ko", "zh-CN": "zh-Hans-CN", "zh-TW": "zh-Hant-TW",
+             "es": "es", "fr": "fr", "de": "de", "it": "it", "pt": "pt", "ru": "ru", "pl": "pl"}
+
+
+class WindowsOcrEngine(OcrEngine):
+    """OCR integrado de Windows 10/11. Necesita el paquete de idioma instalado en Windows."""
+
+    name = "windows"
+    label = "Windows OCR (requiere paquete de idioma)"
+
+    def __init__(self, lang: str = "en"):
+        self.lang = lang
+
+    @classmethod
+    def available(cls) -> bool:
+        return IS_WINDOWS and importlib.util.find_spec("winocr") is not None
+
+    def supports(self, lang: str) -> bool:
+        if not self.available():
+            return False
+        try:
+            from winrt.windows.globalization import Language
+            from winrt.windows.media.ocr import OcrEngine as WinOcr
+
+            return bool(WinOcr.is_language_supported(Language(_WIN_LANG.get(lang, lang))))
+        except Exception:
+            return False
+
+    def recognize(self, image_bgr: np.ndarray) -> list[OcrLine]:
+        import winocr
+        from PIL import Image
+
+        img = Image.fromarray(image_bgr[:, :, ::-1])
+        lang = _WIN_LANG.get(self.lang, self.lang)
+
+        async def run():
+            return await winocr.recognize_pil(img, lang)
+
+        result = winocr.picklify(asyncio.run(run()))
+        joiner = "" if self.lang in CJK_LANGS else " "
+        lines: list[OcrLine] = []
+        for line in result.get("lines", []):
+            words = line.get("words", [])
+            if not words:
+                continue
+            rects = [w["bounding_rect"] for w in words]
+            x0 = min(r["x"] for r in rects)
+            y0 = min(r["y"] for r in rects)
+            x1 = max(r["x"] + r["width"] for r in rects)
+            y1 = max(r["y"] + r["height"] for r in rects)
+            text = joiner.join(w["text"] for w in words)
+            lines.append(OcrLine(text, x0, y0, x1 - x0, y1 - y0, 1.0))
+        return lines
+
+
+_TESS_LANG = {"auto": "eng", "en": "eng", "ja": "jpn", "ko": "kor", "zh-CN": "chi_sim", "zh-TW": "chi_tra",
+              "es": "spa", "fr": "fra", "de": "deu", "it": "ita", "pt": "por", "ru": "rus", "pl": "pol"}
+
+
+class TesseractEngine(OcrEngine):
+    name = "tesseract"
+    label = "Tesseract (si está instalado)"
+
+    def __init__(self, lang: str = "en"):
+        self.lang = lang
+
+    @classmethod
+    def available(cls) -> bool:
+        return importlib.util.find_spec("pytesseract") is not None and shutil.which("tesseract") is not None
+
+    def recognize(self, image_bgr: np.ndarray) -> list[OcrLine]:
+        import pytesseract
+
+        data = pytesseract.image_to_data(image_bgr[:, :, ::-1], lang=_TESS_LANG.get(self.lang, "eng"),
+                                         output_type=pytesseract.Output.DICT)
+        groups: dict[tuple, list[int]] = {}
+        for i, word in enumerate(data["text"]):
+            if word.strip() and float(data["conf"][i]) >= 0:
+                key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
+                groups.setdefault(key, []).append(i)
+        joiner = "" if self.lang in CJK_LANGS else " "
+        lines = []
+        for idx in groups.values():
+            x0 = min(data["left"][i] for i in idx)
+            y0 = min(data["top"][i] for i in idx)
+            x1 = max(data["left"][i] + data["width"][i] for i in idx)
+            y1 = max(data["top"][i] + data["height"][i] for i in idx)
+            conf = sum(float(data["conf"][i]) for i in idx) / len(idx) / 100.0
+            lines.append(OcrLine(joiner.join(data["text"][i] for i in idx), x0, y0, x1 - x0, y1 - y0, conf))
+        return lines
+
+
+ENGINES: dict[str, type[OcrEngine]] = {
+    RapidOcrEngine.name: RapidOcrEngine,
+    WindowsOcrEngine.name: WindowsOcrEngine,
+    TesseractEngine.name: TesseractEngine,
+}
+
+
+_rapid_singleton: RapidOcrEngine | None = None
+
+
+def _rapid() -> RapidOcrEngine:
+    """Una sola instancia: los modelos tardan ~1 s en cargar y así sobreviven a reinicios."""
+    global _rapid_singleton
+    if _rapid_singleton is None:
+        _rapid_singleton = RapidOcrEngine()
+    return _rapid_singleton
+
+
+def create_ocr(name: str, source_lang: str) -> OcrEngine:
+    """Crea el motor pedido; con "auto" elige el mejor disponible para el idioma del juego."""
+    def build(cls: type[OcrEngine]) -> OcrEngine:
+        return _rapid() if cls is RapidOcrEngine else cls(source_lang)  # type: ignore[call-arg]
+
+    if name != "auto":
+        cls = ENGINES.get(name)
+        if cls is None or not cls.available():
+            raise RuntimeError(f"El motor OCR '{name}' no está disponible en este equipo")
+        return build(cls)
+
+    if source_lang in ("auto", "en", "zh-CN", "zh-TW") and RapidOcrEngine.available():
+        return _rapid()
+    if WindowsOcrEngine.available():
+        eng = WindowsOcrEngine(source_lang)
+        if eng.supports(source_lang):
+            return eng
+        log.warning("Windows OCR no tiene el idioma %s instalado", source_lang)
+    if TesseractEngine.available():
+        return TesseractEngine(source_lang)
+    if RapidOcrEngine.available():
+        log.warning("Usando RapidOCR para %s: la precisión puede ser baja", source_lang)
+        return _rapid()
+    raise RuntimeError("No hay ningún motor OCR instalado (pip install rapidocr_onnxruntime)")

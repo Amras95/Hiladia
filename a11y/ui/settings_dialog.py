@@ -1,0 +1,424 @@
+"""Ajustes: traducción, apariencia del overlay, atajos y accesibilidad de la propia app."""
+from __future__ import annotations
+
+import copy
+import time
+
+
+from PySide6.QtCore import QThread, Signal
+from PySide6.QtGui import QColor, QKeySequence
+from PySide6.QtWidgets import (QCheckBox, QScrollArea, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
+                               QFontComboBox, QFormLayout, QKeySequenceEdit, QLabel, QLineEdit, QPushButton,
+                               QSpinBox, QTabWidget, QVBoxLayout, QWidget)
+
+from ..config import AppConfig
+from ..ocr import ENGINES
+from ..translate import TRANSLATORS, TranslationCache
+from ..translate.llm import PRESETS, OpenAICompatTranslator
+
+HOTKEY_LABELS = {
+    "toggle_overlay": "Mostrar / ocultar traducciones",
+    "toggle_running": "Iniciar / pausar traducción",
+    "edit_panel": "Mover / redimensionar el panel",
+    "select_region": "Elegir zona con texto",
+    "toggle_original": "Mostrar / ocultar texto original",
+    "save_snapshot": "Guardar captura con traducciones",
+}
+
+
+class ColorButton(QPushButton):
+    def __init__(self, color: str, title: str):
+        super().__init__()
+        self.title = title
+        self.set_color(color)
+        self.clicked.connect(self._pick)
+
+    def set_color(self, color: str) -> None:
+        self.color = color
+        self.setText(color.upper())
+        fg = "#000" if QColor(color).lightness() > 128 else "#FFF"
+        self.setStyleSheet(f"background:{color}; color:{fg};")
+        self.setAccessibleName(f"{self.title}: {color}")
+
+    def _pick(self) -> None:
+        c = QColorDialog.getColor(QColor(self.color), self, self.title)
+        if c.isValid():
+            self.set_color(c.name())
+
+
+def _scroll(widget: QWidget) -> QScrollArea:
+    area = QScrollArea()
+    area.setWidgetResizable(True)
+    area.setWidget(widget)
+    return area
+
+
+class SettingsDialog(QDialog):
+    def __init__(self, cfg: AppConfig, cache: TranslationCache | None, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setWindowTitle("Ajustes")
+        self.resize(720, 680)
+        self.cfg = copy.deepcopy(cfg)
+        self.cache = cache
+        layout = QVBoxLayout(self)
+        tabs = QTabWidget()
+        tabs.addTab(_scroll(self._translation_tab()), "Traducción")
+        tabs.addTab(self._glossary_tab(), "Glosario")
+        tabs.addTab(self._appearance_tab(), "Apariencia")
+        tabs.addTab(self._hotkeys_tab(), "Atajos")
+        tabs.addTab(self._app_tab(), "Esta aplicación")
+        layout.addWidget(tabs)
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Save).setText("Guardar")
+        buttons.button(QDialogButtonBox.Cancel).setText("Cancelar")
+        buttons.accepted.connect(self._save)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    # ------------------------------------------------------------- tabs
+    def _translation_tab(self) -> QWidget:
+        t = self.cfg.translation
+        w = QWidget()
+        f = QFormLayout(w)
+        self.ocr = QComboBox()
+        self.ocr.addItem("Automático (recomendado)", "auto")
+        for name, cls in ENGINES.items():
+            self.ocr.addItem(cls.label + ("" if cls.available() else "  — no instalado"), name)
+        self.ocr.setCurrentIndex(max(0, self.ocr.findData(t.ocr_engine)))
+        f.addRow("Motor de lectura (OCR):", self.ocr)
+
+        self.translator = QComboBox()
+        for name, cls in TRANSLATORS.items():
+            self.translator.addItem(cls.label + ("" if cls.available() else "  — no instalado"), name)
+        self.translator.setCurrentIndex(max(0, self.translator.findData(t.translator)))
+        f.addRow("Traductor:", self.translator)
+
+        self.deepl = QLineEdit(t.deepl_api_key)
+        self.deepl.setEchoMode(QLineEdit.Password)
+        self.deepl.setPlaceholderText("Solo si usas DeepL")
+        f.addRow("Clave API de DeepL:", self.deepl)
+
+        self.ms_key = QLineEdit(t.microsoft_api_key)
+        self.ms_key.setEchoMode(QLineEdit.Password)
+        self.ms_key.setPlaceholderText("Solo si usas Microsoft Translator")
+        f.addRow("Clave de Microsoft:", self.ms_key)
+        self.ms_region = QLineEdit(t.microsoft_region)
+        self.ms_region.setPlaceholderText("p. ej. westeurope (la región de tu recurso de Azure)")
+        f.addRow("Región de Microsoft:", self.ms_region)
+
+        # ----- IA a elegir (Ollama/LM Studio gratis en el PC, o servicios con la clave de cada usuario)
+        ia_title = QLabel("IA a elegir")
+        ia_title.setProperty("role", "h2")
+        f.addRow(ia_title)
+        self.llm_preset = QComboBox()
+        for key, preset in PRESETS.items():
+            self.llm_preset.addItem(preset.label, key)
+        self.llm_preset.setCurrentIndex(max(0, self.llm_preset.findData(t.llm_preset)))
+        f.addRow("Servicio:", self.llm_preset)
+        self.llm_help = QLabel("")
+        self.llm_help.setWordWrap(True)
+        self.llm_help.setProperty("role", "muted")
+        f.addRow(self.llm_help)
+        self.llm_url = QLineEdit(t.llm_base_url)
+        f.addRow("Dirección:", self.llm_url)
+        self.llm_model = QLineEdit(t.llm_model)
+        self.llm_model.setToolTip("Para Ollama: gemma3:4b (equilibrado), gemma3:12b (mejor, necesita más memoria), "
+                                  "qwen2.5:3b (más ligero)")
+        f.addRow("Modelo:", self.llm_model)
+        self.llm_key = QLineEdit(t.llm_api_key)
+        self.llm_key.setEchoMode(QLineEdit.Password)
+        f.addRow("Clave (si el servicio la pide):", self.llm_key)
+        self.llm_test = QPushButton("Probar conexión")
+        self.llm_test.clicked.connect(self._test_llm)
+        self.llm_result = QLabel("")
+        self.llm_result.setWordWrap(True)
+        f.addRow(self.llm_test, self.llm_result)
+        self.llm_preset.currentIndexChanged.connect(self._on_preset)
+        self._on_preset(fill=False)
+        self._test_thread = None
+
+        claude_title = QLabel("IA Claude")
+        claude_title.setProperty("role", "h2")
+        f.addRow(claude_title)
+        self.claude_key = QLineEdit(t.claude_api_key)
+        self.claude_key.setEchoMode(QLineEdit.Password)
+        self.claude_key.setPlaceholderText("Solo si usas «IA Claude» (console.anthropic.com → API Keys)")
+        f.addRow("Clave de la API de Claude:", self.claude_key)
+        self.claude_model = QLineEdit(t.claude_model)
+        self.claude_model.setToolTip("claude-haiku-4-5-20251001 es el más rápido y barato; "
+                                     "claude-sonnet-5-5 traduce mejor pero tarda y cuesta más")
+        f.addRow("Modelo de Claude:", self.claude_model)
+
+        self.fast_first = QCheckBox("Dos velocidades: traducción local al instante y la del traductor elegido "
+                                    "en cuanto llegue (se guarda para la próxima vez)")
+        self.fast_first.setChecked(t.fast_first)
+        f.addRow(self.fast_first)
+        self.live_typing = QCheckBox("Traducir en directo el texto que se va escribiendo (con el traductor local)")
+        self.live_typing.setChecked(t.live_typing)
+        f.addRow(self.live_typing)
+        self.pause_unfocused = QCheckBox("Pausar y ocultar las traducciones cuando cambio a otra ventana")
+        self.pause_unfocused.setChecked(t.pause_when_unfocused)
+        f.addRow(self.pause_unfocused)
+        self.fallback_local = QCheckBox("Si el traductor en línea se bloquea, usar el traductor local mientras tanto")
+        self.fallback_local.setChecked(t.fallback_local)
+        f.addRow(self.fallback_local)
+        self.local_threads = QSpinBox()
+        self.local_threads.setRange(1, 8)
+        self.local_threads.setValue(t.local_threads)
+        self.local_threads.setToolTip("Más hilos = traduce más rápido, pero resta más CPU al juego")
+        f.addRow("Hilos del traductor local:", self.local_threads)
+        local_info = QLabel("El traductor local descarga una sola vez el modelo de cada par de idiomas "
+                            "(unos 100 MB) y después funciona sin Internet y sin límites.")
+        local_info.setWordWrap(True)
+        local_info.setProperty("role", "muted")
+        f.addRow(local_info)
+
+        self.interval = QSpinBox()
+        self.interval.setRange(200, 5000)
+        self.interval.setSingleStep(100)
+        self.interval.setSuffix(" ms")
+        self.interval.setValue(t.interval_ms)
+        f.addRow("Leer la pantalla cada:", self.interval)
+
+        self.ocr_side = QComboBox()
+        for label, side in (("Rápida (recomendada para juegos)", 1280), ("Muy rápida (texto grande)", 1024),
+                            ("Precisa (texto pequeño, más lenta)", 1920)):
+            self.ocr_side.addItem(label, side)
+        self.ocr_side.setCurrentIndex(max(0, self.ocr_side.findData(t.max_ocr_side)))
+        f.addRow("Velocidad de lectura:", self.ocr_side)
+
+        self.stability = QSpinBox()
+        self.stability.setRange(1, 5)
+        self.stability.setValue(t.stability_passes)
+        self.stability.setToolTip("Espera a que el texto deje de cambiar antes de traducirlo "
+                                  "(útil con diálogos que aparecen letra a letra)")
+        f.addRow("Lecturas iguales antes de traducir:", self.stability)
+
+        self.confidence = QDoubleSpinBox()
+        self.confidence.setRange(0.0, 1.0)
+        self.confidence.setSingleStep(0.05)
+        self.confidence.setValue(t.min_confidence)
+        f.addRow("Confianza mínima del OCR:", self.confidence)
+
+        self.threshold = QDoubleSpinBox()
+        self.threshold.setRange(0.0, 50.0)
+        self.threshold.setSingleStep(0.5)
+        self.threshold.setValue(t.change_threshold)
+        self.threshold.setToolTip("Si la imagen cambia menos que esto, no se vuelve a leer (ahorra CPU)")
+        f.addRow("Sensibilidad a cambios:", self.threshold)
+
+        self.ignore_numeric = QCheckBox("Ignorar marcadores numéricos (vida, munición, contadores…)")
+        self.ignore_numeric.setChecked(t.ignore_numeric)
+        f.addRow(self.ignore_numeric)
+        self.ignore_dimmed = QCheckBox("Ignorar texto atenuado (lo que queda detrás de un menú, logotipos apagados)")
+        self.ignore_dimmed.setChecked(t.ignore_dimmed)
+        f.addRow(self.ignore_dimmed)
+
+        self.low_priority = QCheckBox("Prioridad baja para no restar rendimiento al juego")
+        self.low_priority.setChecked(t.low_priority)
+        f.addRow(self.low_priority)
+
+        self.capture_method = QComboBox()
+        self.capture_method.addItem("Lo que se ve en pantalla (recomendado)", "screen")
+        self.capture_method.addItem("Contenido de la ventana aunque esté tapada (PrintWindow)", "printwindow")
+        self.capture_method.setCurrentIndex(max(0, self.capture_method.findData(self.cfg.source.capture_method)))
+        f.addRow("Captura de ventanas:", self.capture_method)
+
+        if self.cache is not None:
+            clear = QPushButton(f"Vaciar caché de traducciones ({self.cache.count()} guardadas)")
+            clear.clicked.connect(lambda: (self.cache.clear(), clear.setText("Caché vaciada")))
+            f.addRow(clear)
+        return w
+
+    def _glossary_tab(self) -> QWidget:
+        gc = self.cfg.glossary
+        w = QWidget()
+        f = QFormLayout(w)
+        info = QLabel("Los nombres de personajes, lugares y conceptos del juego (p. ej. «Kaname Date», "
+                      "«Somnium») no deberían traducirse. Cada juego tiene su propio glosario.")
+        info.setWordWrap(True)
+        info.setProperty("role", "muted")
+        f.addRow(info)
+        self.gloss_enabled = QCheckBox("No traducir los términos del glosario")
+        self.gloss_enabled.setChecked(gc.enabled)
+        f.addRow(self.gloss_enabled)
+        self.gloss_web = QCheckBox("Buscar en internet los nombres del juego (personajes, lugares, conceptos) "
+                                   "al elegir su ventana")
+        self.gloss_web.setChecked(gc.web_lookup)
+        f.addRow(self.gloss_web)
+        self.gloss_learn = QCheckBox("Aprender automáticamente los nombres y conceptos que se repiten")
+        self.gloss_learn.setChecked(gc.auto_learn)
+        f.addRow(self.gloss_learn)
+        self.gloss_threshold = QSpinBox()
+        self.gloss_threshold.setRange(2, 20)
+        self.gloss_threshold.setValue(gc.threshold)
+        self.gloss_threshold.setSuffix(" frases distintas")
+        self.gloss_threshold.setToolTip("Cuántas frases distintas deben mencionar un término antes de aprenderlo. "
+                                        "Más alto = menos errores, pero tarda más en aprender.")
+        f.addRow("Aprender tras aparecer en:", self.gloss_threshold)
+        return w
+
+    def _on_preset(self, _index: int = 0, fill: bool = True) -> None:
+        preset = PRESETS[self.llm_preset.currentData()]
+        self.llm_help.setText(preset.help)
+        if fill:
+            self.llm_url.setText(preset.base_url)
+            self.llm_model.setText(preset.model)
+        self.llm_key.setEnabled(preset.needs_key or self.llm_preset.currentData() == "custom")
+
+    def _test_llm(self) -> None:
+        if self._test_thread is not None and self._test_thread.isRunning():
+            return
+        translator = OpenAICompatTranslator(self.llm_url.text(), self.llm_model.text(), self.llm_key.text())
+        src, tgt = "en", self.cfg.translation.target_lang
+
+        class Probe(QThread):
+            done = Signal(bool, str)
+            progress = Signal(str)
+
+            def run(self_inner):
+                translator.progress = self_inner.progress.emit
+                try:
+                    t0 = time.perf_counter()
+                    out = translator.translate_many(["Well... we lost. Von Karma did a real number on us."], src, tgt)
+                    self_inner.done.emit(True, f"✓ Funciona ({time.perf_counter() - t0:.1f} s): «{out[0]}»")
+                except Exception as exc:
+                    self_inner.done.emit(False, f"✗ {exc}")
+
+        self._test_thread = Probe(self)
+        self._test_thread.progress.connect(self.llm_result.setText)
+        self._test_thread.done.connect(lambda ok, msg: self.llm_result.setText(msg))
+        self.llm_result.setText("Probando… (con un modelo local la primera vez puede tardar)")
+        self._test_thread.start()
+
+    def done(self, r: int) -> None:
+        if self._test_thread is not None and self._test_thread.isRunning():
+            self._test_thread.wait(200)
+        super().done(r)
+
+    def _appearance_tab(self) -> QWidget:
+        o = self.cfg.overlay
+        w = QWidget()
+        f = QFormLayout(w)
+        self.font = QFontComboBox()
+        self.font.setCurrentText(o.font_family)
+        f.addRow("Tipo de letra:", self.font)
+        self.font_size = QSpinBox()
+        self.font_size.setRange(8, 72)
+        self.font_size.setValue(o.font_size)
+        f.addRow("Tamaño de letra:", self.font_size)
+        self.text_color = ColorButton(o.text_color, "Color del texto")
+        f.addRow("Color del texto:", self.text_color)
+        self.bg_color = ColorButton(o.bg_color, "Color de fondo")
+        f.addRow("Color de fondo:", self.bg_color)
+        self.opacity = QSpinBox()
+        self.opacity.setRange(0, 100)
+        self.opacity.setSuffix(" %")
+        self.opacity.setValue(int(round(o.bg_opacity * 100)))
+        f.addRow("Opacidad del fondo:", self.opacity)
+        self.match_style = QCheckBox("«Encima del texto»: copiar el color y el tamaño del texto del juego")
+        self.match_style.setChecked(o.match_game_style)
+        f.addRow(self.match_style)
+        self.hide_capture = QCheckBox("Ocultar el panel en capturas de pantalla y streams")
+        self.hide_capture.setToolTip("El modo «encima del texto» siempre se oculta de las capturas: si no, "
+                                     "la app leería su propia traducción en vez del texto del juego.")
+        self.hide_capture.setChecked(o.hide_from_capture)
+        f.addRow(self.hide_capture)
+        self.show_original = QCheckBox("Mostrar también el texto original (en el panel)")
+        self.show_original.setChecked(o.show_original)
+        f.addRow(self.show_original)
+        self.persist = QDoubleSpinBox()
+        self.persist.setRange(0.0, 60.0)
+        self.persist.setSuffix(" s")
+        self.persist.setValue(o.persist_seconds)
+        self.persist.setToolTip("Tiempo extra para terminar de leer cuando el texto desaparece del juego")
+        f.addRow("Mantener traducción tras desaparecer:", self.persist)
+        self.max_items = QSpinBox()
+        self.max_items.setRange(1, 20)
+        self.max_items.setValue(o.max_items)
+        f.addRow("Máximo de textos en el panel:", self.max_items)
+        return w
+
+    def _hotkeys_tab(self) -> QWidget:
+        w = QWidget()
+        f = QFormLayout(w)
+        info = QLabel("Funcionan aunque el juego tenga el foco. Pulsa la nueva combinación en cada campo.")
+        info.setWordWrap(True)
+        info.setProperty("role", "muted")
+        f.addRow(info)
+        self.hotkey_edits: dict[str, QKeySequenceEdit] = {}
+        for key, label in HOTKEY_LABELS.items():
+            edit = QKeySequenceEdit(QKeySequence(getattr(self.cfg.hotkeys, key)))
+            edit.setMaximumSequenceLength(1)
+            edit.setAccessibleName(label)
+            self.hotkey_edits[key] = edit
+            f.addRow(label + ":", edit)
+        return w
+
+    def _app_tab(self) -> QWidget:
+        u = self.cfg.ui
+        w = QWidget()
+        f = QFormLayout(w)
+        self.ui_font = QSpinBox()
+        self.ui_font.setRange(9, 28)
+        self.ui_font.setValue(u.font_size)
+        f.addRow("Tamaño de letra de la aplicación:", self.ui_font)
+        self.high_contrast = QCheckBox("Alto contraste")
+        self.high_contrast.setChecked(u.high_contrast)
+        f.addRow(self.high_contrast)
+        self.tray = QCheckBox("Al cerrar, seguir en la bandeja del sistema")
+        self.tray.setChecked(u.minimize_to_tray)
+        f.addRow(self.tray)
+        return w
+
+    # ------------------------------------------------------------- save
+    def _save(self) -> None:
+        t, o, u = self.cfg.translation, self.cfg.overlay, self.cfg.ui
+        t.ocr_engine = self.ocr.currentData()
+        t.translator = self.translator.currentData()
+        t.deepl_api_key = self.deepl.text().strip()
+        t.microsoft_api_key = self.ms_key.text().strip()
+        t.microsoft_region = self.ms_region.text().strip()
+        t.llm_preset = self.llm_preset.currentData()
+        t.llm_base_url = self.llm_url.text().strip()
+        t.llm_model = self.llm_model.text().strip()
+        t.llm_api_key = self.llm_key.text().strip()
+        t.claude_api_key = self.claude_key.text().strip()
+        t.claude_model = self.claude_model.text().strip() or "claude-haiku-4-5-20251001"
+        t.fallback_local = self.fallback_local.isChecked()
+        t.fast_first = self.fast_first.isChecked()
+        t.live_typing = self.live_typing.isChecked()
+        t.pause_when_unfocused = self.pause_unfocused.isChecked()
+        t.local_threads = self.local_threads.value()
+        t.interval_ms = self.interval.value()
+        t.stability_passes = self.stability.value()
+        t.max_ocr_side = int(self.ocr_side.currentData() or 1280)
+        t.min_confidence = self.confidence.value()
+        t.change_threshold = self.threshold.value()
+        t.ignore_numeric = self.ignore_numeric.isChecked()
+        t.ignore_dimmed = self.ignore_dimmed.isChecked()
+        t.low_priority = self.low_priority.isChecked()
+        self.cfg.source.capture_method = self.capture_method.currentData()
+        o.font_family = self.font.currentFont().family()
+        o.font_size = self.font_size.value()
+        o.text_color = self.text_color.color
+        o.bg_color = self.bg_color.color
+        o.bg_opacity = self.opacity.value() / 100.0
+        o.show_original = self.show_original.isChecked()
+        o.match_game_style = self.match_style.isChecked()
+        o.hide_from_capture = self.hide_capture.isChecked()
+        o.persist_seconds = self.persist.value()
+        o.max_items = self.max_items.value()
+        for key, edit in self.hotkey_edits.items():
+            seq = edit.keySequence().toString(QKeySequence.PortableText)
+            if seq:
+                setattr(self.cfg.hotkeys, key, seq)
+        g = self.cfg.glossary
+        g.enabled = self.gloss_enabled.isChecked()
+        g.auto_learn = self.gloss_learn.isChecked()
+        g.web_lookup = self.gloss_web.isChecked()
+        g.threshold = self.gloss_threshold.value()
+        u.font_size = self.ui_font.value()
+        u.high_contrast = self.high_contrast.isChecked()
+        u.minimize_to_tray = self.tray.isChecked()
+        self.accept()

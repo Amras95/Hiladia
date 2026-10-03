@@ -1,0 +1,38 @@
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+
+import numpy as np
+
+CJK_LANGS = {"ja", "zh-CN", "zh-TW", "ko"}
+
+
+@dataclass
+class OcrLine:
+    text: str
+    x: float
+    y: float
+    w: float
+    h: float
+    confidence: float = 1.0
+    bg: tuple[int, int, int] | None = None  # color de fondo alrededor (para separar bloques distintos)
+
+
+class OcrEngine(ABC):
+    name: str = "base"
+    label: str = "OCR"
+
+    @classmethod
+    def available(cls) -> bool:
+        return True
+
+    def supports(self, lang: str) -> bool:
+        return True
+
+    def warmup(self) -> None:
+        """Carga modelos por adelantado (evita que el primer fotograma tarde mucho)."""
+
+    @abstractmethod
+    def recognize(self, image_bgr: np.ndarray) -> list[OcrLine]:
+        ...

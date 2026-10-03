@@ -1,0 +1,196 @@
+# Ariadna Guide
+
+Capas de accesibilidad para videojuegos, de menos a más intrusivas. La app nunca
+toca el juego: no inyecta código ni lee memoria. Solo mira la pantalla y dibuja
+encima, así que no debería dar problemas con los sistemas antitrampas.
+
+| Capa | Qué hace | Estado |
+|---|---|---|
+| 1 · Traducción en pantalla | OCR del juego y traducción en un panel que deja pasar los clics | **Hecha** |
+| 2 · Avisos de ataques | Patrones de enemigos guardados en local y aviso de la zona que hay que esquivar | Pendiente |
+| 3 · Juego a una mano | Reasignar y simplificar controles | Pendiente |
+| 4 · Control con la mirada | Webcam y seguimiento de la mirada, con controles en pantalla | Pendiente |
+
+> El nombre visible está en `APP_NAME` (`a11y/__init__.py`). `APP_ID` es el nombre de la carpeta de datos: no lo cambies
+> después de publicar la app, o se perderán la configuración, la caché y los glosarios.
+
+## Instalación (Windows 10 2004+ / 11)
+
+1. Instala Python 3.11 o 3.12 desde python.org (marca *Add to PATH*).
+2. Haz doble clic en **`install.bat`**. Crea `.venv` e instala todo (la primera vez tarda unos minutos).
+3. Haz doble clic en **`run.bat`**. Si algo falla, usa `run.bat debug` para ver la consola.
+
+### Ejecutable (.exe)
+
+Ejecuta **`build_exe.bat`**. Instala lo necesario si hace falta y genera `dist\AriadnaGuide\AriadnaGuide.exe`, más un acceso
+directo *Ariadna Guide* en la carpeta del proyecto. Para usar el `.exe` no hace falta Python. Si quieres llevarlo a otro
+PC, copia la carpeta `dist\AriadnaGuide` entera.
+
+Equivalente manual:
+```bat
+py -3 -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt -r requirements-optional.txt
+python -m a11y
+```
+
+## Uso
+
+1. **Elegir pantalla o ventana…**: abre un selector con miniaturas, como el de *Compartir pantalla* de Discord.
+2. **Zona con texto**: puedes usar una zona predefinida (por ejemplo, *Tercio inferior* para los diálogos) o dibujarla.
+   Si lee menos superficie, gasta menos CPU y comete menos errores.
+3. Elige **idioma del juego** e **idioma de destino**.
+4. **Cómo mostrarlo**:
+   - *Panel tipo subtítulos*: no tapa nada del juego. Se mueve y se redimensiona con **Mover / redimensionar panel** o con `Ctrl+Alt+E`.
+   - *Encima del texto original*: sustituye visualmente cada texto por su traducción.
+5. **▶ Iniciar traducción**.
+
+### Atajos globales (también funcionan con el juego en primer plano)
+
+| Atajo | Acción |
+|---|---|
+| `Ctrl+Alt+P` | Iniciar / pausar la traducción |
+| `Ctrl+Alt+T` | Mostrar / ocultar las traducciones |
+| `Ctrl+Alt+E` | Mover / redimensionar el panel |
+| `Ctrl+Alt+R` | Dibujar la zona con texto |
+| `Ctrl+Alt+O` | Mostrar / ocultar el texto original |
+
+Se pueden cambiar en *Aplicación → Ajustes → Atajos*.
+
+### Traductores
+
+| Traductor | Límite | Notas |
+|---|---|---|
+| **Local, sin conexión** (por defecto) | Ninguno | Descarga una sola vez el modelo de cada par de idiomas (~100 MB). Si no hay modelo directo, pasa por el inglés (ja→en→es). Su calidad es algo menor que la de Google o DeepL. |
+| **IA a elegir** | Ollama o LM Studio: **gratis y sin límites** (en tu PC). Servicios con tu clave: según su plan | Entiende modismos como Claude. Con Ollama, la app descarga sola el modelo (`gemma3:4b`, ~3 GB). También vale para OpenRouter (tiene modelos gratuitos), Groq, Mistral, OpenAI o cualquier servicio compatible con OpenAI. |
+| **IA Claude** | Depende de tu cuenta de la API | Necesita clave. Es la de mejor calidad: entiende modismos ("did a real number on us"), el tono de cada personaje y el contexto de las frases anteriores. Usa `claude-haiku-4-5-20251001` por defecto, que es rápido y barato. |
+| Google (gratis) | Bloquea si recibe muchas peticiones | La app se limita a 20 peticiones por minuto y, si Google la bloquea, cambia sola al traductor local durante unos minutos. |
+| DeepL | 500 000 caracteres al mes gratis | Necesita clave. Es el de mejor calidad para idiomas europeos. |
+| Microsoft Translator | 2 millones de caracteres al mes gratis | Necesita clave y región de Azure (plan F0). |
+
+Para gastar menos peticiones:
+- La caché guarda todo lo que ya se ha traducido.
+- Si el OCR lee casi lo mismo («Contlnue»), reutiliza la traducción. Si cambia un número, no.
+- Los textos que el traductor devuelve vacíos no se vuelven a pedir durante 30 s.
+- La línea de estado muestra cuántas peticiones lleva la sesión.
+
+### Dos velocidades
+
+Si eliges un traductor que no es el local (IA, DeepL…), la app muestra **al instante** la traducción local y, en
+cuanto llega la buena, la **sustituye en pantalla** y la guarda en la caché. La próxima vez que salga ese texto
+aparecerá directamente la buena. Se puede desactivar en *Ajustes → Traducción*.
+
+### Conocer el juego por internet
+
+Al elegir la ventana de un juego (o al iniciar la traducción), la app busca el juego por el título de la ventana y
+descarga los nombres que no deben traducirse. Lo hace una vez cada 30 días por juego.
+- **Wikidata:** personajes del juego y de su saga, con su **nombre oficial en tu idioma** cuando existe
+  (成歩堂龍一 → «Phoenix Wright»).
+- **El wiki del juego en Fandom:** personajes, lugares, organizaciones y terminología.
+- **No guarda lugares con palabras corrientes** («Prosecutors Building»), porque esos sí se traducen.
+- **Añade los apellidos raros sueltos** («Edgeworth», pero no «Miles»).
+- **Solo descarga nombres:** no se bajan guiones ni textos del juego.
+
+Los términos aparecen en el glosario como «De internet» y nunca pisan lo que hayas añadido o corregido tú.
+
+### Glosario del juego (nombres y conceptos que no se traducen)
+
+Cada juego tiene su glosario. Cuando eliges una ventana, el glosario toma el nombre del ejecutable; si capturas la
+pantalla completa, puedes escribir el nombre del juego en *Glosario del juego*.
+
+- **No aprende de títulos ni de nombres de objetos.** En textos como «Used Blowtorch» o «Winter Wing Photo», la mayúscula
+  de cada palabra no indica nombre propio, así que no cuentan.
+- **Aprende sola.** Si una palabra o un nombre sale con mayúscula en mitad de varias frases distintas (3 por defecto),
+  lo trata como un término propio del juego («Kaname Date», «Somnium», «Kingdom of Hyrule») y deja de traducirlo.
+  Cuando aprende algo nuevo, lo avisa en la barra de estado.
+- **Evita falsos positivos.**
+  - No cuenta la mayúscula del principio de frase.
+  - Ignora el vocabulario típico de interfaz («Press Start», «Options»…).
+  - Descarta un término si también aparece en minúscula («date»).
+  - No protege palabras comunes («Potion», «Iron Sword»): esas sí deben traducirse.
+  - Una palabra común solo se protege si forma parte de un nombre ya aprendido: «Date» a secas, tras aprender
+    «Kaname Date».
+- **Solo aprende de texto estable.** Un diálogo a medio escribir no cuenta, y una misma frase nunca cuenta dos veces.
+- **Lo puedes corregir.** *Ver glosario…* (`Ctrl+G`) permite:
+  - añadir términos;
+  - marcar uno como «No es un término»;
+  - fijar una traducción concreta («Psync» → «Psincronización»);
+  - exportar e importar el glosario en JSON para compartirlo con otros jugadores.
+- **Cómo se protege.**
+  - Con DeepL se usan etiquetas `<keep>` nativas.
+  - Con Google, el término se cambia por un nombre inventado («Zorbak»), que el traductor deja igual, y después se
+    restaura. Si el traductor lo estropea, el texto se vuelve a traducir sin proteger, para no perderlo.
+- **La caché tiene en cuenta el glosario.** Cuando aprende un término, las frases que lo contienen se retraducen solas.
+
+### Fan-traducciones
+
+Son traducciones hechas por la comunidad. Si la app reconoce una de sus líneas, la muestra antes que cualquier
+traductor, aunque el OCR lea alguna letra mal. Su glosario se aplica también, pero lo que añades o corriges tú
+manda sobre él.
+
+- **Buscar:** en *Fan-traducciones → Buscar* consulta los repositorios configurados y encuentra las de este juego
+  (por ejecutable, Wikidata o título), filtrando por tu idioma. Marcas las que quieras y se instalan.
+- **Instaladas:** puedes activarlas, desactivarlas, exportarlas, importar un `.json` que te pasen o eliminarlas.
+- **Crear / editar** (para traductores): juegas con la traducción activada y cada texto que aparece se guarda con un
+  borrador automático. Lo corriges y pulsas *Guardar y activar* o *Exportar .json…*. Los borradores sin revisar no
+  se exportan salvo que lo marques.
+- **Repositorio propio:** `docs/fan-translations-repo/` es una plantilla lista para subir a GitHub, y
+  `tools/build_fan_index.py` genera su `index.json` validando cada paquete.
+- **Formato:** está documentado en `a11y/fan/pack.py`. Se puede exportar sin el texto original (solo una huella de
+  cada línea) para no publicar frases del juego.
+
+### Consejos
+
+- Juega en **ventana sin bordes** (*borderless*). En pantalla completa exclusiva, Windows no deja dibujar nada encima.
+- El overlay se excluye de la captura (`WDA_EXCLUDEFROMCAPTURE`). Así el OCR no lee su propia traducción, y el overlay
+  tampoco sale en OBS ni en el stream de Discord.
+- **Japonés y coreano**: instala `winocr` (viene en `requirements-optional.txt`) y el paquete de idioma de Windows.
+  En modo *Automático*, la app elige sola el mejor motor OCR para cada idioma.
+- **DeepL** da mejor calidad: crea una clave gratuita en deepl.com/pro-api y pégala en *Ajustes → Traducción*.
+
+## Cómo funciona
+
+```
+captura (mss / PrintWindow) ─► ¿ha cambiado la imagen? ─► OCR (RapidOCR · Windows OCR · Tesseract)
+     ─► unir líneas en párrafos ─► filtrar el HUD numérico ─► ¿el texto se repite en 2 lecturas?
+     ─► caché SQLite ─► traductor (Google · DeepL · Argos · ninguno) ─► overlay que deja pasar los clics
+```
+
+- **Detección de cambios**: si la imagen no cambia, no se vuelve a pasar el OCR. Con un menú quieto, el consumo es casi nulo.
+- **Estabilidad**: un texto solo se traduce cuando sale igual en N lecturas seguidas. Así los diálogos que aparecen
+  letra a letra no generan decenas de traducciones a medias.
+- **Caché persistente** en `%APPDATA%\AriadnaGuide\translations.sqlite`: el texto repetido (menús, objetos, frases de los NPC)
+  se traduce al instante, sin conexión y sin gastar cuota.
+- La traducción se mantiene en pantalla unos segundos después de que el texto desaparezca del juego (es configurable),
+  para que dé tiempo a terminar de leer.
+- Prioridad baja del proceso para no restar FPS al juego.
+
+## Estructura
+
+```
+a11y/
+  __init__.py            nombre y versión
+  __main__.py            arranque (python -m a11y)
+  config.py              configuración JSON en %APPDATA%
+  platform/win32.py      ctypes: ventanas, PrintWindow, overlay, atajos globales
+  capture/               fuentes (pantallas/ventanas) y captura de la zona
+  ocr/                   motores OCR y agrupación en párrafos
+  translate/             traductores, caché SQLite y servicio
+  glossary/              detección de términos, glosario por juego y protección al traducir
+  layers/                registro de capas + capa 1 (pipeline y worker)
+  ui/                    ventana principal, selector, overlay, zona, ajustes
+tests/                   tests del pipeline y del glosario (python -m pytest -q)
+```
+
+Para añadir las capas 2–4: crea el módulo en `a11y/layers/`, márcalo como `available=True` en `LAYERS` y añade
+su sección en `ui/main_window.py`.
+
+## Limitaciones conocidas
+
+- Solo se ha probado la lógica (OCR, agrupación, caché, interfaz) en Linux. Las partes exclusivas de Windows
+  (lista de ventanas, PrintWindow, overlay excluido de la captura, atajos globales) están escritas, pero falta
+  probarlas en un Windows real.
+- El aprendizaje automático del glosario se basa en las mayúsculas, así que solo funciona con alfabetos latinos.
+  En japonés, chino o coreano puedes añadir los términos a mano.
+- RapidOCR viene con modelos de chino e inglés. Para otros alfabetos conviene usar Windows OCR.
+- Con monitores de escalados distintos y una ventana repartida entre los dos, el modo *Encima del texto* puede desalinearse.

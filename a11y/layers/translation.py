@@ -1,0 +1,398 @@
+"""Capa 1: captura → OCR → agrupación → (estabilidad) → caché/traducción.
+
+`TranslationPipeline.step()` es puro Python (testeable sin interfaz);
+`PipelineWorker` lo ejecuta en bucle en un hilo de Qt.
+"""
+from __future__ import annotations
+
+import logging
+import re
+import time
+from difflib import SequenceMatcher
+from dataclasses import dataclass, field
+from typing import Callable
+
+import numpy as np
+
+from ..capture import Frame, Grabber
+from ..config import TranslationConfig
+from ..ocr import CJK_LANGS, OcrEngine, filter_lines, group_lines, keep_paragraph, normalize
+from ..translate import TranslationError, TranslationService
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class TextStyle:
+    """Aspecto del texto original, para que la traducción lo sustituya sin desentonar."""
+    bg: tuple[int, int, int]   # color de fondo alrededor del texto (RGB)
+    fg: tuple[int, int, int]   # color de las letras (RGB)
+    line_h: float              # altura de una línea en píxeles físicos
+    lines: int = 1
+
+    def contrast(self) -> float:
+        """Contraste WCAG entre letras y fondo (1 = invisible, 21 = negro sobre blanco)."""
+        def lum(c):
+            def ch(v):
+                v /= 255.0
+                return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+            r, g, b = c
+            return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
+        a, b = sorted((lum(self.bg), lum(self.fg)), reverse=True)
+        return (a + 0.05) / (b + 0.05)
+
+
+@dataclass
+class TranslatedItem:
+    key: str                  # texto original normalizado
+    original: str
+    translation: str | None   # None = aún pendiente (texto inestable o error de red)
+    rect: tuple[int, int, int, int]  # x, y, w, h físicos en el escritorio
+    style: TextStyle | None = None
+    live: bool = False        # traducción provisional de un texto que aún se está escribiendo
+
+
+def sample_style(img: np.ndarray, x: float, y: float, w: float, h: float, lines: int) -> TextStyle:
+    """Toma el color de fondo del borde que rodea al texto y el de las letras (lo más distinto al fondo)."""
+    H, W = img.shape[:2]
+    x, y, w, h = int(x), int(y), max(1, int(w)), max(1, int(h))
+    line_h = h / max(1, lines)
+    pad = max(3, int(line_h * 0.3))
+    x0, y0, x1, y1 = max(0, x - pad), max(0, y - pad), min(W, x + w + pad), min(H, y + h + pad)
+    xi0, yi0, xi1, yi1 = max(0, x), max(0, y), min(W, x + w), min(H, y + h)
+    strips = [img[y0:yi0, x0:x1], img[yi1:y1, x0:x1], img[yi0:yi1, x0:xi0], img[yi0:yi1, xi1:x1]]
+    ring = np.concatenate([s_.reshape(-1, 3) for s_ in strips if s_.size]) if any(s_.size for s_ in strips) \
+        else img[yi0:yi1, xi0:xi1].reshape(-1, 3)
+    if ring.size == 0:
+        return TextStyle((16, 16, 16), (255, 255, 255), line_h, lines)
+    bg = np.median(ring.astype(np.float32), axis=0)
+    inner = img[yi0:yi1, xi0:xi1].reshape(-1, 3).astype(np.float32)
+    if inner.shape[0] > 20000:
+        inner = inner[:: inner.shape[0] // 20000 + 1]
+    fg = 255 - bg
+    if inner.size:
+        dist = np.linalg.norm(inner - bg, axis=1)
+        strong = inner[dist >= np.percentile(dist, 90)]
+        if strong.size and float(np.max(dist)) > 40:
+            fg = np.median(strong, axis=0)
+    to_rgb = lambda c: (int(c[2]), int(c[1]), int(c[0]))  # noqa: E731 - la imagen está en BGR
+    return TextStyle(to_rgb(bg), to_rgb(fg), line_h, lines)
+
+
+@dataclass
+class StepResult:
+    items: list[TranslatedItem] = field(default_factory=list)
+    source_rect: tuple[int, int, int, int] | None = None
+    frame_rect: tuple[int, int, int, int] | None = None
+    changed: bool = True
+    ocr_ms: float = 0.0
+    translate_ms: float = 0.0
+    error: str = ""
+    status: str = ""
+    learned: list[str] = field(default_factory=list)  # términos del glosario aprendidos en este paso
+    notice: str = ""   # aviso informativo (p. ej. "usando el traductor local porque Google bloqueó")
+    requests: int = 0  # peticiones al traductor en esta sesión
+    improving: int = 0  # textos esperando la traducción buena (dos velocidades)
+    paused: bool = False  # el juego no está en primer plano
+
+
+# Números sueltos ("3 keys") cambian el sentido; un dígito dentro de una palabra ("Ga1lery") es ruido del OCR
+_NUMBERS = re.compile(r"(?<![^\W\d_])\d+(?![^\W\d_])")
+
+
+def _small_gray(img: np.ndarray) -> np.ndarray:
+    import cv2
+
+    h, w = img.shape[:2]
+    target_w = 192
+    scale = target_w / float(w) if w > target_w else 1.0
+    small = cv2.resize(img, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+    return cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.int16)
+
+
+class TranslationPipeline:
+    def __init__(self, grabber: Grabber, ocr: OcrEngine, service: TranslationService, cfg: TranslationConfig):
+        self.grabber = grabber
+        self.ocr = ocr
+        self.service = service
+        self.cfg = cfg
+        self.cjk = cfg.source_lang in CJK_LANGS
+        self.filter_own_output = False   # se activa si el overlay no puede excluirse de la captura
+        self._last_small: np.ndarray | None = None
+        self._last_items: list[TranslatedItem] = []
+        self._seen: dict[str, int] = {}          # clave -> pasadas consecutivas vista
+        self._translations: dict[str, str] = {}  # memoria de la sesión
+        self._retry_after = 0.0
+        self._backoff = 0.0
+        self._error = ""
+        # Devuelve rectángulos físicos que tapar antes del OCR (las ventanas de la propia app)
+        self.mask_provider: Callable[[], list[tuple[int, int, int, int]]] | None = None
+        self.glossary = service.glossary
+        self._glossary_version = self.glossary.version if self.glossary else 0
+        self._observed: set[str] = set()         # textos ya analizados por el glosario
+        self._cooldown: dict[str, float] = {}    # textos que el traductor devolvió vacíos: no insistir
+        self._live: dict[str, str] = {}          # traducciones provisionales de texto a medio escribir
+        # Devuelve False cuando el juego no está en primer plano (se pausa y se ocultan las traducciones)
+        self.active_provider: Callable[[], bool] | None = None
+
+    # --------------------------------------------------------------- helpers
+    def _frame_changed(self, frame: Frame) -> bool:
+        small = _small_gray(frame.image)
+        prev = self._last_small
+        self._last_small = small
+        if prev is None or prev.shape != small.shape:
+            return True
+        return float(np.abs(small - prev).mean()) >= self.cfg.change_threshold
+
+    def _similar_translation(self, key: str) -> str | None:
+        """Reutiliza la traducción de un texto casi idéntico (ruido del OCR), salvo si cambian los números."""
+        if len(key) < 12:
+            return None
+        digits = _NUMBERS.findall(key)
+        recent = list(self._translations.items())[-400:]
+        for other, tr in reversed(recent):
+            if abs(len(other) - len(key)) > 2:
+                continue  # OCR: letras cambiadas; texto que crece (máquina de escribir): otra frase
+            if _NUMBERS.findall(other) != digits:
+                continue
+            m = SequenceMatcher(None, other, key)
+            if m.real_quick_ratio() >= 0.92 and m.quick_ratio() >= 0.92 and m.ratio() >= 0.92:
+                return tr
+        return None
+
+    def _live_translations(self, keys: list[str], now: float) -> dict[str, str]:
+        """Texto que aún se está escribiendo (o que acaba de aparecer): traducción provisional al momento
+        con el motor local, sin esperar a que se estabilice. La definitiva llega cuando deja de cambiar."""
+        pending = [k for k in dict.fromkeys(keys) if k not in self._translations and k not in self._live]
+        if pending and now >= self._retry_after:
+            try:
+                self._live.update(self.service.translate_live(pending))
+            except TranslationError as exc:
+                log.debug("Traducción en vivo fallida: %s", exc)
+        on_screen = set(keys)
+        for k in [k for k in self._live if k not in on_screen]:
+            del self._live[k]  # solo se guarda lo que sigue en pantalla
+        return self._live
+
+    def _observe_stable(self, keys: list[str]) -> list[str]:
+        """Solo se aprende de texto estable: los diálogos a medio escribir contarían varias veces."""
+        if self.glossary is None:
+            return []
+        stable = [k for k in dict.fromkeys(keys)
+                  if self._seen.get(k, 0) >= self.cfg.stability_passes and k not in self._observed]
+        if not stable:
+            return []
+        self._observed.update(stable)
+        return self.glossary.observe(stable)
+
+    def _apply_mask(self, frame: Frame) -> None:
+        if self.mask_provider is None:
+            return
+        try:
+            rects = self.mask_provider()
+        except Exception:
+            log.debug("mask_provider falló", exc_info=True)
+            return
+        if not rects:
+            return
+        if not frame.image.flags.writeable:
+            frame.image = frame.image.copy()
+        h, w = frame.image.shape[:2]
+        for rx, ry, rw, rh in rects:
+            x0, y0 = max(0, rx - frame.left), max(0, ry - frame.top)
+            x1, y1 = min(w, rx + rw - frame.left), min(h, ry + rh - frame.top)
+            if x1 > x0 and y1 > y0:
+                frame.image[y0:y1, x0:x1] = 0
+
+    def _ocr(self, frame: Frame) -> list[tuple[str, tuple[int, int, int, int], TextStyle]]:
+        import cv2
+
+        img = frame.image
+        h, w = img.shape[:2]
+        scale = 1.0
+        if max(h, w) > self.cfg.max_ocr_side:
+            scale = self.cfg.max_ocr_side / float(max(h, w))
+            img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+        lines = filter_lines(self.ocr.recognize(img), self.cfg.min_confidence)
+        for line in lines:  # color de fondo de cada línea: separa placas de nombre, botones, etc.
+            line.bg = sample_style(img, line.x, line.y, line.w, line.h, 1).bg
+        out = []
+        for par in group_lines(lines, cjk=self.cjk):
+            text = par.text
+            if not keep_paragraph(text, self.cfg.min_chars, self.cfg.ignore_numeric):
+                continue
+            x, y, pw, ph = par.bbox
+            rect = (int(frame.left + x / scale), int(frame.top + y / scale),
+                    max(1, int(pw / scale)), max(1, int(ph / scale)))
+            style = sample_style(img, x, y, pw, ph, len(par.lines))
+            style.line_h /= scale
+            if self.cfg.ignore_dimmed and style.contrast() < 2.5:
+                continue  # texto atenuado: suele ser el fondo detrás de un menú o un logotipo
+            out.append((text, rect, style))
+        return out
+
+    # ------------------------------------------------------------------ step
+    def step(self) -> StepResult | None:
+        """Una iteración. Devuelve None si no hay nada nuevo que mostrar."""
+        if self.active_provider is not None and not self.active_provider():
+            # El jugador está en otra ventana: no se lee la pantalla (sería esa otra ventana)
+            self._last_items, self._last_small = [], None
+            return StepResult(paused=True, status="En pausa: el juego no está en primer plano")
+        frame = self.grabber.grab()
+        if frame is None:
+            self._last_small = None
+            return StepResult(status="La fuente no está disponible (¿ventana minimizada o cerrada?)")
+        self._apply_mask(frame)
+        upgraded = self.service.pop_upgrades()  # traducciones mejores llegadas en segundo plano
+        if upgraded:
+            self._translations.update(upgraded)
+            for it in self._last_items:
+                if it.key in upgraded:
+                    it.translation = upgraded[it.key]
+        changed = self._frame_changed(frame)
+        pending = [it for it in self._last_items if it.translation is None]
+        if not changed and not pending:
+            # Imagen quieta: no hace falta OCR, pero hay que seguir enviando lo que hay en pantalla;
+            # si no, el overlay cree que el texto desapareció y borra las traducciones.
+            # El texto que sigue igual en pantalla ya es estable: se registra (glosario y editor de fans).
+            self._seen = {k: max(v + 1, self.cfg.stability_passes) for k, v in self._seen.items()}
+            learned = self._observe_stable([it.key for it in self._last_items])
+            return StepResult(learned=learned, items=list(self._last_items), source_rect=frame.source_rect, changed=False,
+                              requests=self.service.stats.requests, improving=self.service.pending_upgrades)
+
+        result = StepResult(source_rect=frame.source_rect, changed=changed,
+                            frame_rect=(frame.left, frame.top, frame.image.shape[1], frame.image.shape[0]))
+        if changed:
+            t0 = time.perf_counter()
+            detected = self._ocr(frame)
+            result.ocr_ms = (time.perf_counter() - t0) * 1000
+            if self.filter_own_output:
+                own = set(self._translations.values()) - set(self._translations.keys())
+                detected = [d for d in detected if d[0] not in own]
+            keys = {normalize(d[0]) for d in detected}
+            self._seen = {k: self._seen.get(k, 0) + 1 for k in keys}
+        else:
+            # Imagen idéntica: el texto pendiente ya es estable, se confirma sin repetir OCR
+            detected = [(it.key, it.rect, it.style) for it in self._last_items]
+            self._seen = {k: max(v + 1, self.cfg.stability_passes) for k, v in self._seen.items()}
+
+        keys = [normalize(d[0]) for d in detected]
+        if self.glossary is not None:
+            result.learned = self._observe_stable(keys)
+            if self.glossary.version != self._glossary_version:
+                self._glossary_version = self.glossary.version
+                self._translations.clear()  # se retraduce con los términos protegidos (la caché sigue valiendo)
+        unknown = [k for k in keys if k not in self._translations]
+        if unknown:
+            self._translations.update(self.service.cached(unknown))
+        now = time.monotonic()
+        to_translate = []
+        for k in dict.fromkeys(keys):
+            if k in self._translations:
+                continue
+            similar = self._similar_translation(k)
+            if similar is not None:  # el OCR leyó casi lo mismo ("Contlnue"): misma traducción, sin esperar
+                self._translations[k] = similar
+                continue
+            if self._seen.get(k, 0) < self.cfg.stability_passes or self._cooldown.get(k, 0) > now:
+                continue
+            to_translate.append(k)
+
+        if to_translate and now >= self._retry_after:
+            t0 = time.perf_counter()
+            try:
+                self._translations.update(self.service.translate(to_translate))
+                self._backoff, self._error = 0.0, ""
+                for k in to_translate:
+                    if k not in self._translations:
+                        self._cooldown[k] = now + 30.0
+            except TranslationError as exc:
+                # Espera creciente: 5 s, 10, 20, 40, 60… para no empeorar un bloqueo
+                base = 10.0 if exc.rate_limited else 5.0
+                self._backoff = min(60.0, max(base, self._backoff * 2))
+                self._retry_after = time.monotonic() + self._backoff
+                self._error = str(exc)
+            result.translate_ms = (time.perf_counter() - t0) * 1000
+        if self._error and to_translate:
+            secs = max(0, int(self._retry_after - time.monotonic()))
+            result.error = f"{self._error} (reintento en {secs} s)" if secs else self._error
+
+        result.requests = self.service.stats.requests
+        result.improving = self.service.pending_upgrades
+        if self.service.using_fallback:
+            result.notice = (f"{self.service.translator.label.split(' (')[0]} ha limitado las peticiones: "
+                             "usando el traductor local unos minutos")
+        live = self._live_translations(keys, now) if self.cfg.live_typing else {}
+        result.items = [TranslatedItem(k, k, self._translations.get(k) or live.get(k), rect, style,
+                                       live=k not in self._translations and k in live)
+                        for k, (_, rect, style) in zip(keys, detected)]
+        self._last_items = result.items
+        return result
+
+    def close(self) -> None:
+        self.grabber.close()
+        self.service.close()
+
+
+# ---------------------------------------------------------------------- Qt
+try:
+    from PySide6.QtCore import QThread, Signal
+except ImportError:  # pragma: no cover - permite usar el pipeline sin Qt
+    QThread = object  # type: ignore[assignment,misc]
+    Signal = None  # type: ignore[assignment]
+
+if Signal is not None:
+    class PipelineWorker(QThread):
+        result = Signal(object)        # StepResult
+        status = Signal(str)
+        failed = Signal(str)
+
+        def __init__(self, build_pipeline, interval_ms: int):
+            """`build_pipeline(progress)` se llama dentro del hilo (mss y ONNX quieren su propio hilo;
+            además puede descargar modelos de traducción, que tardan)."""
+            super().__init__()
+            self._build = build_pipeline
+            self.interval_ms = max(150, int(interval_ms))
+            self._stop = False
+            self.pipeline: TranslationPipeline | None = None
+            self.filter_own_output = False
+            self.mask_provider = None
+            self.active_provider = None
+
+        def stop(self) -> None:
+            self._stop = True
+
+        def run(self) -> None:
+            try:
+                self.status.emit("Cargando motor OCR…")
+                self.pipeline = self._build(self.status.emit)
+                self.pipeline.mask_provider = self.mask_provider
+                self.pipeline.active_provider = self.active_provider
+                self.pipeline.ocr.warmup()
+            except Exception as exc:
+                log.exception("No se pudo iniciar la traducción")
+                self.failed.emit(str(exc))
+                return
+            try:
+                while not self._stop:
+                    t0 = time.perf_counter()
+                    self.pipeline.filter_own_output = self.filter_own_output
+                    try:
+                        res = self.pipeline.step()
+                    except Exception as exc:
+                        log.exception("Error en el pipeline")
+                        res = StepResult(error=f"Error interno: {exc}")
+                    if res is not None:
+                        self.result.emit(res)
+                    elapsed = (time.perf_counter() - t0) * 1000
+                    # Texto nuevo esperando a confirmarse: se vuelve a leer enseguida en vez de esperar
+                    # el intervalo completo (la traducción aparece antes)
+                    hurry = (res is not None and not res.error and not res.paused
+                             and any(it.translation is None or it.live for it in res.items))
+                    remaining = (150 if hurry else self.interval_ms) - elapsed
+                    while remaining > 0 and not self._stop:
+                        self.msleep(int(min(50, remaining)))
+                        remaining -= 50
+            finally:
+                if self.pipeline is not None:
+                    self.pipeline.close()

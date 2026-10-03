@@ -1,0 +1,262 @@
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass
+
+from ..glossary import GlossaryView, TermProtector
+from .cache import TranslationCache
+from .engines import Translator, TranslationError
+
+log = logging.getLogger(__name__)
+
+FALLBACK_SECONDS = 180  # tras un bloqueo, cuánto tiempo se usa el traductor de reserva
+
+
+@dataclass
+class ServiceStats:
+    cache_hits: int = 0
+    requests: int = 0
+    translated: int = 0
+    protected: int = 0       # textos traducidos con términos del glosario protegidos
+    unprotected_fallback: int = 0
+    fallback_used: int = 0   # lotes traducidos con el traductor de reserva
+    upgraded: int = 0        # textos mejorados en segundo plano (rápida -> la mejor)
+    fan_hits: int = 0        # textos sustituidos por una fan-traducción
+    last_error: str = ""
+
+
+class TranslationService:
+    """Traductor + glosario + caché (+ traductor de reserva).
+
+    Solo consulta la red para lo que nunca se ha traducido. Si el traductor principal
+    se bloquea por límite de uso y hay uno de reserva (el local), se usa ese durante
+    unos minutos en vez de dejar al jugador sin traducción.
+    """
+
+    def __init__(self, translator: Translator, cache: TranslationCache | None, src: str, tgt: str,
+                 glossary: GlossaryView | None = None, fallback: Translator | None = None,
+                 fast: Translator | None = None, fan=None):
+        self.translator = translator
+        self.fan = fan  # FanIndex: líneas de fan-traducciones activas (prioridad absoluta)
+        self.fallback = fallback if fallback is not None and fallback.name != translator.name else None
+        # Dos velocidades: "fast" (local) responde al instante y "translator" (la mejor) la sustituye
+        # en segundo plano; la buena queda en caché para la próxima vez.
+        self.fast = fast if fast is not None and fast.name != translator.name else None
+        self._queue: deque[str] = deque()
+        self._queued: set[str] = set()
+        self._upgraded: dict[str, str] = {}
+        self._cond = threading.Condition()
+        self._stop = False
+        self._thread: threading.Thread | None = None
+        self._upgrade_blocked_until = 0.0
+        self._upgrade_backoff = 0.0
+        self.cache = cache
+        self.src = src
+        self.tgt = tgt
+        self.glossary = glossary
+        self.stats = ServiceStats()
+        self._primary_blocked_until = 0.0
+
+    @property
+    def using_fallback(self) -> bool:
+        return self.fallback is not None and time.monotonic() < self._primary_blocked_until
+
+    # ------------------------------------------------------------------ keys
+    def _protector(self) -> TermProtector:
+        if self.glossary is None or self.translator.name == "none":
+            return TermProtector({})
+        return self.glossary.protector()
+
+    def _cache_key(self, text: str, prot: TermProtector) -> str:
+        """La clave incluye los términos protegidos presentes: si el glosario cambia, se retraduce."""
+        sig = prot.signature(text) if prot else ""
+        return f"{text}\x1f{sig}" if sig else text
+
+    def _engines(self) -> list[Translator]:
+        engines = [self.translator, self.fallback, self.fast]
+        return [t for t in dict.fromkeys(e for e in engines if e is not None) if t.name != "none"]
+
+    # ----------------------------------------------------------------- api
+    def fan_lookup(self, texts: list[str]) -> dict[str, str]:
+        if not self.fan:
+            return {}
+        out = {}
+        for t in texts:
+            hit = self.fan.lookup(t)
+            if hit:
+                out[t] = hit[0]
+        self.stats.fan_hits += len(out)
+        return out
+
+    def cached(self, texts: list[str]) -> dict[str, str]:
+        fan = self.fan_lookup(texts)
+        rest = [t for t in texts if t not in fan]
+        return {**fan, **self._cached(rest)}
+
+    def _cached(self, texts: list[str]) -> dict[str, str]:
+        if self.cache is None or not texts:
+            return {}
+        prot = self._protector()
+        keys = {self._cache_key(t, prot): t for t in texts}
+        result: dict[str, str] = {}
+        for engine in self._engines():  # primero el principal; lo que falte, de la reserva o la rápida
+            pending = [k for k, t in keys.items() if t not in result]
+            if not pending:
+                break
+            found = self.cache.get_many(engine.name, self.src, self.tgt, pending)
+            result.update({keys[k]: v for k, v in found.items()})
+            if engine is self.fast and found:
+                self._enqueue([keys[k] for k in found])  # solo había la rápida: pedir la buena
+        self.stats.cache_hits += len(result)
+        return result
+
+    def translate(self, texts: list[str]) -> dict[str, str]:
+        """Devuelve {texto: traducción}. Si falla y no hay reserva, lanza TranslationError."""
+        texts = list(dict.fromkeys(t for t in texts if t))
+        if not texts:
+            return {}
+        result = self.cached(texts)
+        missing = [t for t in texts if t not in result]
+        if not missing:
+            return result
+
+        if self.fast is not None:
+            pairs = self._translate_with(self.fast, missing)  # al instante
+            self._enqueue(missing)                             # la buena llegará en segundo plano
+            result.update(pairs)
+            return result
+
+        engine = self.fallback if self.using_fallback else self.translator
+        try:
+            pairs = self._translate_with(engine, missing)
+        except TranslationError as exc:
+            if not (exc.rate_limited and self.fallback is not None and engine is self.translator):
+                raise
+            log.warning("%s bloqueado (%s); se usa %s durante %d s", self.translator.name, exc,
+                        self.fallback.name, FALLBACK_SECONDS)
+            self._primary_blocked_until = time.monotonic() + FALLBACK_SECONDS
+            engine = self.fallback
+            pairs = self._translate_with(engine, missing)
+        if engine is self.fallback:
+            self.stats.fallback_used += 1
+        result.update(pairs)
+        return result
+
+    # ------------------------------------------------------------- internals
+    # ------------------------------------------------------------- en vivo
+    def live_engine(self) -> Translator | None:
+        """Motor para traducir texto mientras se escribe: solo el local (rápido, gratis, sin límites)."""
+        if self.fast is not None:
+            return self.fast
+        return self.translator if self.translator.name == "local" else None
+
+    def translate_live(self, texts: list[str]) -> dict[str, str]:
+        """Traducción provisional de texto a medio escribir: no se guarda en caché ni se mejora."""
+        engine = self.live_engine()
+        if engine is None or not texts:
+            return {}
+        fan = self.fan_lookup(texts)
+        rest = [t for t in texts if t not in fan]
+        return {**fan, **(self._translate_with(engine, rest, store=False) if rest else {})}
+
+    def _translate_with(self, engine: Translator, missing: list[str], store: bool = True) -> dict[str, str]:
+        prot = self._protector()
+        xml = bool(getattr(engine, "supports_xml_keep", False))
+        prepared = [prot.prepare(t, xml=xml) if (prot or xml) else None for t in missing]
+        to_send = [p.text if p else t for p, t in zip(prepared, missing)]
+        translated = self._call(engine, to_send)
+
+        pairs: dict[str, str] = {}
+        retry: list[str] = []
+        for text, prep, out in zip(missing, prepared, translated):
+            if not out:
+                continue
+            if prep is not None and (prep.mapping or prep.xml):
+                restored = prep.restore(out)
+                if restored is None:
+                    retry.append(text)  # el traductor se comió un marcador
+                    continue
+                if prep.mapping or "<keep>" in prep.text:
+                    self.stats.protected += 1
+                out = restored
+            pairs[text] = out
+        if retry:
+            log.info("Marcadores perdidos en %d textos; se traducen sin proteger", len(retry))
+            self.stats.unprotected_fallback += len(retry)
+            pairs.update({t: o for t, o in zip(retry, self._call(engine, retry)) if o})
+
+        self.stats.translated += len(pairs)
+        self.stats.last_error = ""
+        if store and self.cache is not None and engine.name != "none":
+            self.cache.put_many(engine.name, self.src, self.tgt,
+                                {self._cache_key(t, prot): tr for t, tr in pairs.items() if t not in retry})
+        return pairs
+
+    def _call(self, engine: Translator, texts: list[str]) -> list[str]:
+        self.stats.requests += 1
+        try:
+            return engine.translate_many(texts, self.src, self.tgt)
+        except TranslationError as exc:
+            self.stats.last_error = str(exc)
+            raise
+
+    # -------------------------------------------------------- segundo plano
+    @property
+    def pending_upgrades(self) -> int:
+        with self._cond:
+            return len(self._queue)
+
+    def pop_upgrades(self) -> dict[str, str]:
+        """Traducciones mejoradas desde la última llamada (para cambiar las de pantalla)."""
+        with self._cond:
+            out, self._upgraded = self._upgraded, {}
+        return out
+
+    def _enqueue(self, texts: list[str]) -> None:
+        if self.fast is None:
+            return
+        with self._cond:
+            for t in texts:
+                if t not in self._queued:
+                    self._queued.add(t)
+                    self._queue.append(t)
+            self._cond.notify()
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._upgrade_loop, name="upgrade", daemon=True)
+            self._thread.start()
+
+    def _upgrade_loop(self) -> None:
+        while True:
+            with self._cond:
+                while not self._stop and (not self._queue or time.monotonic() < self._upgrade_blocked_until):
+                    self._cond.wait(0.5)
+                if self._stop:
+                    return
+                batch = [self._queue.popleft() for _ in range(min(20, len(self._queue)))]
+            try:
+                pairs = self._translate_with(self.translator, batch)
+                self._upgrade_backoff = 0.0
+            except TranslationError as exc:
+                self._upgrade_backoff = min(120.0, max(10.0, self._upgrade_backoff * 2))
+                self._upgrade_blocked_until = time.monotonic() + self._upgrade_backoff
+                log.info("Mejora en segundo plano en pausa %.0f s: %s", self._upgrade_backoff, exc)
+                with self._cond:
+                    self._queue.extendleft(reversed(batch))
+                continue
+            except Exception:
+                log.exception("Error mejorando traducciones")
+                pairs = {}
+            with self._cond:
+                self._upgraded.update(pairs)
+                self._queued.difference_update(batch)
+            self.stats.upgraded += len(pairs)
+
+    def close(self) -> None:
+        with self._cond:
+            self._stop = True
+            self._cond.notify_all()
+        if self._thread is not None:
+            self._thread.join(2.0)

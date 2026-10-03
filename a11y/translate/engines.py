@@ -1,0 +1,308 @@
+"""Traductores. Cada uno recibe una lista de textos y devuelve otra del mismo tamaño."""
+from __future__ import annotations
+
+import importlib.util
+import logging
+import time
+from collections import deque
+from abc import ABC, abstractmethod
+
+log = logging.getLogger(__name__)
+
+
+class TranslationError(RuntimeError):
+    def __init__(self, message: str, rate_limited: bool = False):
+        super().__init__(message)
+        self.rate_limited = rate_limited  # el servicio pidió esperar (HTTP 429/456): reintentar más tarde
+
+
+class Translator(ABC):
+    name = "base"
+    label = "Traductor"
+    needs_key = False
+    online = True
+
+    @classmethod
+    def available(cls) -> bool:
+        return True
+
+    @abstractmethod
+    def translate_many(self, texts: list[str], src: str, tgt: str) -> list[str]:
+        """Devuelve una lista del mismo tamaño. Una cadena vacía = no traducido ahora (se reintenta luego)."""
+
+
+def parse_gtx(data) -> str:
+    """Respuesta de translate_a/single: [[["Hola\n","Hello\n",...],["mundo","world",...]], ...]."""
+    if not isinstance(data, list) or not data or not isinstance(data[0], list):
+        raise ValueError("formato de respuesta inesperado")
+    return "".join(seg[0] for seg in data[0] if isinstance(seg, list) and seg and isinstance(seg[0], str))
+
+
+class GoogleTranslator(Translator):
+    """Google Translate gratuito (endpoint público "gtx"), sin clave ni cuenta.
+
+    Todos los textos de un fotograma van en UNA sola petición separados por saltos de
+    línea (Google los respeta en este endpoint). Hay un intervalo mínimo entre peticiones
+    y, si Google responde 429, se avisa para esperar en vez de insistir.
+    """
+
+    name = "google"
+    label = "Google Translate (gratis, en línea)"
+    URL = "https://translate.googleapis.com/translate_a/single"
+    MIN_INTERVAL = 1.5      # segundos entre peticiones
+    MAX_PER_MINUTE = 20     # límite propio, por debajo del de Google, para no llegar a ser bloqueados
+    MAX_CHARS = 4000        # por petición
+    MAX_SINGLE = 6          # si el lote falla, como mucho tantas peticiones sueltas por paso
+
+    def __init__(self):
+        self._last_request = 0.0
+        self._session = None
+        self._history: deque[float] = deque()
+
+    def requests_last_minute(self) -> int:
+        now = time.monotonic()
+        while self._history and now - self._history[0] > 60:
+            self._history.popleft()
+        return len(self._history)
+
+    @classmethod
+    def available(cls) -> bool:
+        return importlib.util.find_spec("requests") is not None
+
+    def _request(self, text: str, src: str, tgt: str) -> str:
+        import requests
+
+        if self.requests_last_minute() >= self.MAX_PER_MINUTE:
+            raise TranslationError(f"Pausa voluntaria: {self.MAX_PER_MINUTE} peticiones a Google en el último "
+                                   "minuto (para que no te bloquee)", rate_limited=True)
+        wait = self.MIN_INTERVAL - (time.monotonic() - self._last_request)
+        if wait > 0:
+            time.sleep(wait)
+        if self._session is None:
+            self._session = requests.Session()
+            self._session.headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+        self._last_request = time.monotonic()
+        self._history.append(self._last_request)
+        log.info("Google: petición de %d caracteres (%d en el último minuto)", len(text), len(self._history))
+        try:
+            r = self._session.post(self.URL, timeout=10,
+                                   params={"client": "gtx", "sl": src or "auto", "tl": tgt, "dt": "t"},
+                                   data={"q": text})
+        except requests.RequestException as exc:
+            raise TranslationError(f"Google Translate: sin conexión ({exc.__class__.__name__})") from exc
+        if r.status_code == 429:
+            raise TranslationError("Google ha limitado las peticiones por exceso de uso; "
+                                   "se reintentará en unos segundos", rate_limited=True)
+        if r.status_code != 200:
+            raise TranslationError(f"Google Translate: error HTTP {r.status_code}")
+        try:
+            return parse_gtx(r.json())
+        except ValueError as exc:
+            raise TranslationError(f"Google Translate: respuesta no válida ({exc})") from exc
+
+    def _batches(self, texts: list[str]) -> list[list[int]]:
+        batches, cur, size = [], [], 0
+        for i, t in enumerate(texts):
+            if cur and size + len(t) + 1 > self.MAX_CHARS:
+                batches.append(cur)
+                cur, size = [], 0
+            cur.append(i)
+            size += len(t) + 1
+        if cur:
+            batches.append(cur)
+        return batches
+
+    def translate_many(self, texts: list[str], src: str, tgt: str) -> list[str]:
+        clean = [t.replace("\n", " ").strip() for t in texts]
+        out = [""] * len(texts)
+        singles_left = self.MAX_SINGLE
+        for idx in self._batches(clean):
+            if len(idx) == 1:
+                out[idx[0]] = self._request(clean[idx[0]], src, tgt).strip()
+                continue
+            parts = [p.strip() for p in self._request("\n".join(clean[i] for i in idx), src, tgt).split("\n")]
+            if len(parts) == len(idx):
+                for i, p in zip(idx, parts):
+                    out[i] = p
+                continue
+            # Google fusionó o partió líneas: unos pocos sueltos ahora, el resto en el siguiente paso
+            log.info("Lote de %d textos devolvió %d líneas; se traducen por separado", len(idx), len(parts))
+            for i in idx:
+                if singles_left <= 0:
+                    break
+                out[i] = self._request(clean[i], src, tgt).strip()
+                singles_left -= 1
+        return out
+
+
+_DEEPL_TARGET = {"en": "EN-US", "pt": "PT-PT", "zh-CN": "ZH-HANS", "zh-TW": "ZH-HANT"}
+_DEEPL_SOURCE = {"zh-CN": "ZH", "zh-TW": "ZH"}
+
+
+class DeepLTranslator(Translator):
+    """DeepL API (la cuenta Free da 500.000 caracteres/mes). Mejor calidad en idiomas europeos."""
+
+    name = "deepl"
+    label = "DeepL (requiere clave API)"
+    needs_key = True
+    supports_xml_keep = True  # el servicio envía XML con <keep>término</keep> para el glosario
+
+    def __init__(self, api_key: str):
+        self.api_key = api_key.strip()
+
+    @classmethod
+    def available(cls) -> bool:
+        return importlib.util.find_spec("requests") is not None
+
+    def translate_many(self, texts: list[str], src: str, tgt: str) -> list[str]:
+        import requests
+
+        if not self.api_key:
+            raise TranslationError("DeepL: falta la clave API (Ajustes → Traducción)")
+        host = "api-free.deepl.com" if self.api_key.endswith(":fx") else "api.deepl.com"
+        data: dict = {"text": texts, "target_lang": _DEEPL_TARGET.get(tgt, tgt.upper()),
+                      "tag_handling": "xml", "ignore_tags": "keep"}
+        if src and src != "auto":
+            data["source_lang"] = _DEEPL_SOURCE.get(src, src.split("-")[0].upper())
+        try:
+            r = requests.post(f"https://{host}/v2/translate", data=data, timeout=10,
+                              headers={"Authorization": f"DeepL-Auth-Key {self.api_key}"})
+        except requests.RequestException as exc:
+            raise TranslationError(f"DeepL: {exc}") from exc
+        if r.status_code == 456:
+            raise TranslationError("DeepL: cuota mensual agotada", rate_limited=True)
+        if r.status_code == 429:
+            raise TranslationError("DeepL: demasiadas peticiones; se reintentará", rate_limited=True)
+        if r.status_code in (401, 403):
+            raise TranslationError("DeepL: clave API no válida")
+        if r.status_code != 200:
+            raise TranslationError(f"DeepL: error HTTP {r.status_code}")
+        return [t["text"] for t in r.json()["translations"]]
+
+
+class ArgosTranslator(Translator):
+    """Traducción 100 % local con Argos Translate (hay que instalar los paquetes de idioma)."""
+
+    name = "argos"
+    label = "Argos Translate (offline, opcional)"
+    online = False
+
+    @classmethod
+    def available(cls) -> bool:
+        return importlib.util.find_spec("argostranslate") is not None
+
+    def translate_many(self, texts: list[str], src: str, tgt: str) -> list[str]:
+        from argostranslate import translate
+
+        s = "en" if src in ("auto", "") else src.split("-")[0]
+        t = tgt.split("-")[0]
+        try:
+            return [translate.translate(x, s, t) for x in texts]
+        except Exception as exc:
+            raise TranslationError(f"Argos: ¿está instalado el paquete {s}→{t}? ({exc})") from exc
+
+
+class NoTranslator(Translator):
+    """Solo OCR: muestra el texto detectado tal cual (útil para comprobar la zona o leer texto pequeño)."""
+
+    name = "none"
+    label = "Sin traducir (solo ampliar texto)"
+    online = False
+
+    def translate_many(self, texts: list[str], src: str, tgt: str) -> list[str]:
+        return list(texts)
+
+
+_MS_CODE = {"zh-CN": "zh-Hans", "zh-TW": "zh-Hant", "pt": "pt-pt"}
+
+
+class MicrosoftTranslator(Translator):
+    """Microsoft Translator (Azure). El plan gratuito F0 da 2 millones de caracteres al mes."""
+
+    name = "microsoft"
+    label = "Microsoft Translator (clave gratuita de Azure)"
+    needs_key = True
+    URL = "https://api.cognitive.microsofttranslator.com/translate"
+
+    def __init__(self, api_key: str, region: str = ""):
+        self.api_key = api_key.strip()
+        self.region = region.strip()
+
+    @classmethod
+    def available(cls) -> bool:
+        return importlib.util.find_spec("requests") is not None
+
+    def translate_many(self, texts: list[str], src: str, tgt: str) -> list[str]:
+        import requests
+
+        if not self.api_key:
+            raise TranslationError("Microsoft: falta la clave (Ajustes → Traducción)")
+        params = {"api-version": "3.0", "to": _MS_CODE.get(tgt, tgt), "textType": "plain"}
+        if src and src != "auto":
+            params["from"] = _MS_CODE.get(src, src)
+        headers = {"Ocp-Apim-Subscription-Key": self.api_key, "Content-Type": "application/json"}
+        if self.region:
+            headers["Ocp-Apim-Subscription-Region"] = self.region
+        try:
+            r = requests.post(self.URL, params=params, headers=headers, timeout=10,
+                              json=[{"Text": t} for t in texts])
+        except requests.RequestException as exc:
+            raise TranslationError(f"Microsoft: sin conexión ({exc.__class__.__name__})") from exc
+        if r.status_code == 429:
+            raise TranslationError("Microsoft: demasiadas peticiones; se reintentará", rate_limited=True)
+        if r.status_code == 403 and "quota" in r.text.lower():
+            raise TranslationError("Microsoft: cuota mensual agotada", rate_limited=True)
+        if r.status_code in (401, 403):
+            raise TranslationError("Microsoft: clave o región no válidas")
+        if r.status_code != 200:
+            raise TranslationError(f"Microsoft: error HTTP {r.status_code}")
+        return [item["translations"][0]["text"] for item in r.json()]
+
+
+def _local_cls():
+    from .local import LocalTranslator
+
+    return LocalTranslator
+
+
+def _claude_cls():
+    from .claude import ClaudeTranslator
+
+    return ClaudeTranslator
+
+
+def _llm_cls():
+    from .llm import OpenAICompatTranslator
+
+    return OpenAICompatTranslator
+
+
+TRANSLATORS: dict[str, type[Translator]] = {
+    c.name: c for c in (GoogleTranslator, DeepLTranslator, MicrosoftTranslator, ArgosTranslator, NoTranslator)
+}
+TRANSLATORS = {"local": _local_cls(), "llm": _llm_cls(), "claude": _claude_cls(), **TRANSLATORS}
+
+
+def create_translator(name: str, cfg=None, models_dir=None, progress=None, game: str = "") -> Translator:
+    """`cfg` es la TranslationConfig (claves, hilos); `progress` recibe mensajes de descarga."""
+    cls = TRANSLATORS.get(name)
+    if cls is None or not cls.available():
+        raise TranslationError(f"El traductor '{name}' no está disponible en este equipo")
+    if name == "local":
+        from .local import ModelStore
+
+        if models_dir is None:
+            from ..config import app_data_dir
+
+            models_dir = app_data_dir() / "models"
+        return cls(ModelStore(models_dir), threads=getattr(cfg, "local_threads", 2), progress=progress)
+    if cls is DeepLTranslator:
+        return DeepLTranslator(getattr(cfg, "deepl_api_key", "") if cfg is not None else "")
+    if name == "llm":
+        return cls(getattr(cfg, "llm_base_url", ""), getattr(cfg, "llm_model", ""),
+                   getattr(cfg, "llm_api_key", ""), game=game, progress=progress)
+    if name == "claude":
+        return cls(getattr(cfg, "claude_api_key", ""), getattr(cfg, "claude_model", ""), game=game)
+    if cls is MicrosoftTranslator:
+        return MicrosoftTranslator(getattr(cfg, "microsoft_api_key", ""), getattr(cfg, "microsoft_region", ""))
+    return cls()

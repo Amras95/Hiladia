@@ -1,0 +1,12 @@
+# OCR integrado de Windows: mejor para japonés, coreano y alfabetos europeos con tildes.
+# Requiere además el paquete de idioma en Windows (Configuración → Hora e idioma → Idioma).
+winocr>=0.0.15; sys_platform == "win32"
+
+# Traducción 100 % sin conexión (hay que descargar los paquetes de idioma la primera vez)
+# argostranslate>=1.9
+
+# Tesseract como motor OCR alternativo (necesita instalar Tesseract aparte)
+# pytesseract>=0.3.10
+
+# Tests
+pytest>=8

@@ -1,0 +1,870 @@
+"""Ventana principal: capas de accesibilidad + control de la capa 1 (traducción)."""
+from __future__ import annotations
+
+import copy
+import logging
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QLocale, QObject, QRect, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QKeySequence, QPainter
+from PySide6.QtWidgets import (QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QMainWindow,
+                               QMenu, QMessageBox, QPushButton, QScrollArea, QStatusBar, QSystemTrayIcon,
+                               QVBoxLayout, QWidget)
+
+from .. import APP_NAME, APP_TAGLINE, VERSION
+from ..capture import REGION_PRESETS, CaptureSource, Grabber, resolve_source, source_rect
+from ..config import AppConfig, app_data_dir
+from ..fan import FanIndex, FanStore
+from ..glossary import Glossary, GlossaryView, game_id_for
+from ..layers import LAYERS
+from ..layers.translation import PipelineWorker, StepResult, TranslationPipeline
+from ..ocr import create_ocr
+from ..platform import IS_WINDOWS, win32
+from ..translate import LANGUAGES, TRANSLATORS, TranslationCache, TranslationService, create_translator
+from .common import app_icon, bgr_to_qimage, stylesheet
+from .fan_dialog import FanDialog
+from .glossary_dialog import GlossaryDialog
+from .web_lookup import WebLookupThread
+from .overlay import InplaceOverlay, OverlayBase, PanelOverlay
+from .region_selector import RegionSelector
+from .settings_dialog import HOTKEY_LABELS, SettingsDialog
+from .source_picker import SourcePicker
+
+log = logging.getLogger(__name__)
+
+
+class HotkeyBridge(QObject):
+    """Recibe atajos globales desde el hilo de Windows y los pasa al hilo de la interfaz."""
+
+    triggered = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self._listener: win32.HotkeyListener | None = None
+
+    def start(self, bindings: dict[str, str]) -> list[str]:
+        self.stop()
+        if not IS_WINDOWS:
+            return []
+        self._listener = win32.HotkeyListener(bindings, self.triggered.emit)
+        self._listener.start()
+        self._listener.wait_ready()
+        return list(self._listener.failed)
+
+    def stop(self) -> None:
+        if self._listener:
+            self._listener.stop()
+            self._listener.join(1.0)
+            self._listener = None
+
+
+def _label(text: str, role: str | None = None, wrap: bool = False) -> QLabel:
+    lbl = QLabel(text)
+    if role:
+        lbl.setProperty("role", role)
+    lbl.setWordWrap(wrap)
+    return lbl
+
+
+class MainWindow(QMainWindow):
+    lookup_finished = Signal(str)
+    def __init__(self, cfg: AppConfig):
+        super().__init__()
+        self.cfg = cfg
+        self.cache = TranslationCache(app_data_dir() / "translations.sqlite")
+        self.glossary = Glossary(app_data_dir() / "glossary.sqlite")
+        self.fan_store = FanStore(app_data_dir() / "fanpacks")
+        self.source: CaptureSource | None = None
+        self.worker: PipelineWorker | None = None
+        self.overlay: OverlayBase | None = None
+        self.overlay_hidden = False
+        self._quitting = False
+        self._own_hwnds: list[int] = []  # ventanas propias visibles, para no leerlas con el OCR
+        self._lookup_thread = None
+        self._lookup_tried: set[str] = set()
+        self._own_timer = QTimer(self, interval=500, timeout=self._refresh_own_windows)
+        self._own_timer.start()
+        self._fs_checks = 0
+        # Al hacer clic en el juego, este puede ponerse encima del overlay: se recoloca al instante
+        self._fg_watcher = win32.ForegroundWatcher(self._on_foreground_changed)
+        self._tray_hint_shown = False
+
+        self.setWindowTitle(f"{APP_NAME} — {APP_TAGLINE}")
+        self.setWindowIcon(app_icon())
+        self.resize(820, 860)
+        self._build_ui()
+        self._build_tray()
+        self.apply_theme()
+
+        self.hotkeys = HotkeyBridge()
+        self.hotkeys.triggered.connect(self._on_hotkey)
+        self._register_hotkeys()
+
+        QTimer.singleShot(0, self._restore_source)
+
+    # ================================================================== UI
+    def _build_ui(self) -> None:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        root = QWidget()
+        scroll.setWidget(root)
+        self.setCentralWidget(scroll)
+        v = QVBoxLayout(root)
+        v.setContentsMargins(24, 20, 24, 20)
+        v.setSpacing(14)
+
+        v.addWidget(_label(APP_NAME, "title"))
+        v.addWidget(_label(APP_TAGLINE + ". Activa solo lo que necesites: las capas van de menos a más "
+                           "intrusivas.", "muted", wrap=True))
+
+        # ------------------------------------------------------- capas
+        v.addWidget(_label("Capas", "h2"))
+        for layer in LAYERS:
+            card = QFrame()
+            card.setProperty("role", "card")
+            card.setProperty("active", "true" if layer.available else "false")
+            g = QGridLayout(card)
+            g.setContentsMargins(16, 12, 16, 12)
+            num = _label(str(layer.level), "badge" if layer.available else "badge-off")
+            num.setAlignment(Qt.AlignCenter)
+            num.setFixedWidth(40)
+            g.addWidget(num, 0, 0, 2, 1, Qt.AlignTop)
+            g.addWidget(_label(layer.name, "h2"), 0, 1)
+            state = _label("Disponible" if layer.available else "Próximamente",
+                           "badge" if layer.available else "badge-off")
+            g.addWidget(state, 0, 2, Qt.AlignRight)
+            g.addWidget(_label(f"{layer.description}  ·  Intrusión: {layer.intrusiveness}", "muted", wrap=True),
+                        1, 1, 1, 2)
+            g.setColumnStretch(1, 1)
+            card.setAccessibleName(f"Capa {layer.level}: {layer.name}. "
+                                   f"{'Disponible' if layer.available else 'Próximamente'}")
+            v.addWidget(card)
+
+        # ------------------------------------------------ capa 1: ajustes
+        v.addSpacing(6)
+        v.addWidget(_label("Capa 1 · Traducción en pantalla", "h2"))
+        card = QFrame()
+        card.setProperty("role", "card")
+        grid = QGridLayout(card)
+        grid.setContentsMargins(18, 16, 18, 16)
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(10)
+        row = 0
+
+        grid.addWidget(_label("Qué capturar:"), row, 0)
+        self.source_label = _label("Sin elegir", wrap=True)
+        grid.addWidget(self.source_label, row, 1)
+        pick = QPushButton("Elegir pantalla o ventana…")
+        pick.clicked.connect(self.pick_source)
+        grid.addWidget(pick, row, 2)
+        row += 1
+
+        grid.addWidget(_label("Zona con texto:"), row, 0)
+        self.region_combo = QComboBox()
+        for key, (label, _) in REGION_PRESETS.items():
+            self.region_combo.addItem(label, key)
+        self.region_combo.setCurrentIndex(max(0, self.region_combo.findData(self.cfg.source.region_preset)))
+        self.region_combo.activated.connect(self._on_region_preset)
+        self.region_combo.setAccessibleName("Zona de la pantalla donde buscar texto")
+        grid.addWidget(self.region_combo, row, 1)
+        draw = QPushButton("Dibujar zona…")
+        draw.clicked.connect(self.select_region)
+        grid.addWidget(draw, row, 2)
+        row += 1
+
+        grid.addWidget(_label("Idioma del juego:"), row, 0)
+        self.src_combo = QComboBox()
+        for code, name in LANGUAGES:
+            self.src_combo.addItem(name, code)
+        self.src_combo.setCurrentIndex(max(0, self.src_combo.findData(self.cfg.translation.source_lang)))
+        self.src_combo.currentIndexChanged.connect(self._on_quick_setting)
+        grid.addWidget(self.src_combo, row, 1, 1, 2)
+        row += 1
+
+        grid.addWidget(_label("Traducir a:"), row, 0)
+        self.tgt_combo = QComboBox()
+        for code, name in LANGUAGES[1:]:
+            self.tgt_combo.addItem(name, code)
+        self.tgt_combo.setCurrentIndex(max(0, self.tgt_combo.findData(self.cfg.translation.target_lang)))
+        self.tgt_combo.currentIndexChanged.connect(self._on_quick_setting)
+        grid.addWidget(self.tgt_combo, row, 1, 1, 2)
+        row += 1
+
+        grid.addWidget(_label("Traductor:"), row, 0)
+        self.translator_combo = QComboBox()
+        for name, cls in TRANSLATORS.items():
+            if cls.available():
+                self.translator_combo.addItem(cls.label, name)
+        self.translator_combo.setCurrentIndex(max(0, self.translator_combo.findData(self.cfg.translation.translator)))
+        self.translator_combo.currentIndexChanged.connect(self._on_quick_setting)
+        self.translator_combo.setAccessibleName("Servicio de traducción")
+        grid.addWidget(self.translator_combo, row, 1, 1, 2)
+        row += 1
+
+        grid.addWidget(_label("Cómo mostrarlo:"), row, 0)
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItem("Panel tipo subtítulos (no tapa nada del juego)", "panel")
+        self.mode_combo.addItem("Encima del texto original", "inplace")
+        self.mode_combo.setCurrentIndex(max(0, self.mode_combo.findData(self.cfg.overlay.mode)))
+        self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
+        grid.addWidget(self.mode_combo, row, 1, 1, 2)
+        row += 1
+
+        grid.addWidget(_label("Glosario del juego:"), row, 0)
+        self.game_combo = QComboBox()
+        self.game_combo.setEditable(True)
+        self.game_combo.setToolTip("Cada juego tiene su glosario de nombres y conceptos que no se traducen. "
+                                   "Al elegir una ventana se usa el nombre de su ejecutable.")
+        self.game_combo.setAccessibleName("Juego cuyo glosario se usa")
+        self._fill_games()
+        self.game_combo.lineEdit().editingFinished.connect(self._on_game_changed)
+        self.game_combo.activated.connect(lambda _i: self._on_game_changed())
+        grid.addWidget(self.game_combo, row, 1)
+        gloss_btn = QPushButton("Ver glosario…")
+        gloss_btn.clicked.connect(self.open_glossary)
+        grid.addWidget(gloss_btn, row, 2)
+        row += 1
+
+        grid.addWidget(_label("Fan-traducciones:"), row, 0)
+        self.fan_label = _label("", wrap=True)
+        grid.addWidget(self.fan_label, row, 1)
+        fan_btn = QPushButton("Buscar / gestionar…")
+        fan_btn.setToolTip("Busca traducciones hechas por fans para este juego, instálalas o crea la tuya")
+        fan_btn.clicked.connect(self.open_fan)
+        grid.addWidget(fan_btn, row, 2)
+        row += 1
+
+        buttons = QHBoxLayout()
+        self.run_btn = QPushButton()
+        self.run_btn.setProperty("role", "primary")
+        self.run_btn.clicked.connect(self.toggle_running)
+        buttons.addWidget(self.run_btn, 2)
+        self.move_btn = QPushButton("Mover / redimensionar panel")
+        self.move_btn.setCheckable(True)
+        self.move_btn.toggled.connect(self._on_move_toggled)
+        buttons.addWidget(self.move_btn, 1)
+        self.test_btn = QPushButton("Probar superposición")
+        self.test_btn.setToolTip("Muestra un aviso encima del juego durante 5 s para comprobar que se ve")
+        self.test_btn.clicked.connect(self.test_overlay)
+        buttons.addWidget(self.test_btn, 1)
+        self.snap_btn = QPushButton("Guardar captura")
+        self.snap_btn.setToolTip("Guarda una imagen del juego CON las traducciones encima (las capturas normales "
+                                 "no las muestran). Atajo: " + self.cfg.hotkeys.save_snapshot)
+        self.snap_btn.clicked.connect(self.save_snapshot)
+        buttons.addWidget(self.snap_btn, 1)
+        grid.addLayout(buttons, row, 0, 1, 3)
+        row += 1
+
+        self.status_label = _label("", "muted", wrap=True)
+        self.status_label.setAccessibleName("Estado de la traducción")
+        grid.addWidget(self.status_label, row, 0, 1, 3)
+        row += 1
+        self.warn_label = QLabel("")
+        self.warn_label.setWordWrap(True)
+        self.warn_label.setStyleSheet("color: #FF6B6B; font-weight: 600;")
+        self.warn_label.setVisible(False)
+        grid.addWidget(self.warn_label, row, 0, 1, 3)
+        grid.setColumnStretch(1, 1)
+        v.addWidget(card)
+
+        self.hotkey_label = _label("", "muted", wrap=True)
+        v.addWidget(self.hotkey_label)
+        v.addStretch(1)
+
+        # ------------------------------------------------------ menús
+        menu = self.menuBar()
+        m_app = menu.addMenu("&Aplicación")
+        act = QAction("&Ajustes…", self, shortcut=QKeySequence("Ctrl+,"), triggered=self.open_settings)
+        m_app.addAction(act)
+        m_app.addAction(QAction("&Glosario del juego…", self, shortcut=QKeySequence("Ctrl+G"),
+                                triggered=self.open_glossary))
+        m_app.addAction(QAction("&Fan-traducciones…", self, shortcut=QKeySequence("Ctrl+F"),
+                                triggered=self.open_fan))
+        m_app.addSeparator()
+        m_app.addAction(QAction("&Salir", self, shortcut=QKeySequence("Ctrl+Q"), triggered=self.quit))
+        m_help = menu.addMenu("A&yuda")
+        m_help.addAction(QAction("&Acerca de", self, triggered=self._about))
+
+        self.setStatusBar(QStatusBar())
+        self._set_running_ui(False)
+
+    def _build_tray(self) -> None:
+        self.tray = QSystemTrayIcon(app_icon(), self)
+        self.tray.setToolTip(APP_NAME)
+        m = QMenu()
+        m.addAction("Mostrar ventana", self.show_normal)
+        self.tray_toggle = m.addAction("Iniciar traducción", self.toggle_running)
+        m.addAction("Mostrar / ocultar traducciones", self.toggle_overlay)
+        m.addSeparator()
+        m.addAction("Salir", self.quit)
+        self.tray.setContextMenu(m)
+        self.tray.activated.connect(lambda reason: self.show_normal()
+                                    if reason == QSystemTrayIcon.Trigger else None)
+        if QSystemTrayIcon.isSystemTrayAvailable():
+            self.tray.show()
+
+    def apply_theme(self) -> None:
+        QApplication.instance().setStyleSheet(stylesheet(self.cfg.ui.font_size, self.cfg.ui.high_contrast))
+
+    # ============================================================= source
+    def _restore_source(self) -> None:
+        try:
+            self.source = resolve_source(self.cfg.source)
+        except Exception:
+            log.exception("No se pudo recuperar la fuente guardada")
+            self.source = None
+        self._update_source_label()
+
+    def _update_source_label(self) -> None:
+        if hasattr(self, "fan_label"):
+            self._update_fan_label()
+        self._update_source_text()
+
+    def _update_source_text(self) -> None:
+        if self.source is None:
+            if self.cfg.source.kind == "window" and self.cfg.source.window_title:
+                self.source_label.setText(f"«{self.cfg.source.window_title}» no está abierta ahora")
+            else:
+                self.source_label.setText("Sin elegir")
+        else:
+            prefix = "Pantalla" if self.source.kind == "monitor" else "Ventana"
+            self.source_label.setText(f"{prefix}: {self.source.label}" if self.source.kind == "window"
+                                      else self.source.title)
+
+    def pick_source(self) -> None:
+        dlg = SourcePicker(self)
+        if dlg.exec() and dlg.chosen:
+            self.source = dlg.chosen
+            self.source.to_config(self.cfg.source)
+            if self.source.kind == "window":
+                self.cfg.glossary.game = game_id_for(self.source.process, self.source.title)
+                self._fill_games()
+            self.cfg.save()
+            self.lookup_game()
+            self._update_source_label()
+            self._restart_if_running()
+
+    def _on_region_preset(self, _index: int) -> None:
+        key = self.region_combo.currentData()
+        if key == "custom":
+            self.select_region()
+            return
+        self.cfg.source.region_preset = key
+        self.cfg.source.region = REGION_PRESETS[key][1]
+        self.cfg.save()
+        self._restart_if_running()
+
+    def select_region(self) -> None:
+        if self.source is None:
+            self._restore_source()
+        if self.source is None:
+            self._warn("Primero elige qué capturar (pantalla o ventana).")
+            return
+        grabber = Grabber(self.source, self.cfg.source.capture_method)
+        try:
+            frame = grabber.grab(use_region=False)
+        finally:
+            grabber.close()
+        if frame is None:
+            self._warn("No se puede capturar la fuente ahora mismo (¿está minimizada?).")
+            return
+        current = self.cfg.source.region if self.cfg.source.region_preset == "custom" else None
+        self._selector = RegionSelector(bgr_to_qimage(frame.image), frame.source_rect, current)
+        self._selector.selected.connect(self._on_region_selected)
+        self._selector.cancelled.connect(lambda: self.region_combo.setCurrentIndex(
+            max(0, self.region_combo.findData(self.cfg.source.region_preset))))
+        self._selector.show()
+
+    def _on_region_selected(self, rel: list) -> None:
+        full = rel[2] > 0.99 and rel[3] > 0.99
+        self.cfg.source.region_preset = "full" if full else "custom"
+        self.cfg.source.region = None if full else [round(v, 4) for v in rel]
+        self.region_combo.setCurrentIndex(self.region_combo.findData(self.cfg.source.region_preset))
+        self.cfg.save()
+        self._restart_if_running()
+
+    # ============================================================ running
+    def toggle_running(self) -> None:
+        if self.worker is not None:
+            self.stop()
+        else:
+            self.start()
+
+    def start(self) -> None:
+        if self.source is None:
+            self._restore_source()
+        if self.source is None:
+            self._warn("Primero elige qué capturar (pantalla o ventana del juego).")
+            return
+        if self.cfg.translation.low_priority:
+            win32.lower_process_priority()
+        self._ensure_overlay()
+        source = copy.deepcopy(self.source)
+        scfg = copy.deepcopy(self.cfg.source)
+        tcfg = copy.deepcopy(self.cfg.translation)
+        gcfg = copy.deepcopy(self.cfg.glossary)
+        cache, glossary = self.cache, self.glossary
+        fan_index = FanIndex(self._fan_packs())
+
+        def build(progress) -> TranslationPipeline:
+            grabber = Grabber(source, scfg.capture_method, scfg.region)
+            ocr = create_ocr(tcfg.ocr_engine, tcfg.source_lang)
+            translator = create_translator(tcfg.translator, tcfg, progress=progress, game=gcfg.game)
+            if hasattr(translator, "prepare"):
+                # traductor local u Ollama: descarga el modelo si falta (con progreso en la barra de estado)
+                translator.prepare(tcfg.source_lang, tcfg.target_lang)
+            local = None
+
+            def get_local():
+                nonlocal local
+                if local is None:
+                    local = create_translator("local", tcfg, progress=progress)
+                    local.prepare(tcfg.source_lang, tcfg.target_lang)
+                return local
+
+            fast = fallback = None
+            if (tcfg.fast_first and translator.name not in ("local", "none")
+                    and TRANSLATORS["local"].available()):
+                try:
+                    fast = get_local()  # al instante; la buena llega después y se queda en caché
+                except Exception as exc:
+                    log.warning("Sin traducción rápida local: %s", exc)
+            if translator.online and tcfg.fallback_local and TRANSLATORS["local"].available():
+                try:
+                    fallback = get_local()
+                except Exception as exc:  # sin reserva no pasa nada: se sigue con el principal
+                    log.warning("Traductor local de reserva no disponible: %s", exc)
+            view = GlossaryView(glossary, gcfg.game, auto_learn=gcfg.auto_learn, threshold=gcfg.threshold,
+                                enabled=gcfg.enabled, lang=tcfg.source_lang)
+            view.extra_terms = fan_index.glossary
+            service = TranslationService(translator, cache, tcfg.source_lang, tcfg.target_lang, view, fallback, fast,
+                                         fan=fan_index)
+            progress("Traduciendo")
+            return TranslationPipeline(grabber, ocr, service, tcfg)
+
+        self.worker = PipelineWorker(build, tcfg.interval_ms)
+        self.worker.filter_own_output = self.overlay is not None and self.overlay.excluded is False
+        self.worker.mask_provider = lambda: win32.visible_parts(list(self._own_hwnds))
+        if self.cfg.translation.pause_when_unfocused and source.kind == "window":
+            game_hwnd = source.hwnd
+            self.worker.active_provider = lambda: win32.is_game_foreground(game_hwnd)
+        self.worker.result.connect(self._on_result)
+        self.worker.status.connect(self._set_status)
+        self.worker.failed.connect(self._on_failed)
+        self.worker.finished.connect(self._on_worker_finished)
+        self.worker.start()
+        self._set_running_ui(True)
+        self.lookup_game()
+
+    def stop(self) -> None:
+        w, self.worker = self.worker, None
+        if w is not None:
+            w.stop()
+            w.wait(5000)
+        if self.overlay:
+            self.overlay.clear()
+        self._set_running_ui(False)
+        self._set_status("Detenido")
+
+    def _restart_if_running(self) -> None:
+        if self.worker is not None:
+            self.stop()
+            self.start()
+
+    def _on_worker_finished(self) -> None:
+        if self.worker is not None and self.worker.isFinished():
+            self.worker = None
+            self._set_running_ui(False)
+
+    def _on_failed(self, msg: str) -> None:
+        self._set_running_ui(False)
+        self.worker = None
+        self._warn(f"No se pudo iniciar la traducción:\n\n{msg}")
+        self._set_status("Error al iniciar")
+
+    def _on_result(self, res: StepResult) -> None:
+        if self.overlay and not self.overlay_hidden:
+            self.overlay.update_result(res)
+        if res.learned:
+            names = ", ".join(f"«{t}»" for t in res.learned)
+            self.statusBar().showMessage(
+                f"Aprendido como término del juego: {names}. No se traducirá "
+                "(puedes cambiarlo en Glosario del juego).", 10000)
+        if res.paused:
+            self._set_status(res.status)
+            return
+        if res.error or res.status:
+            self._set_status(res.error or res.status)
+            return
+        if res.notice:
+            self.statusBar().showMessage(res.notice, 5000)
+        done = sum(1 for it in res.items if it.translation)
+        pending = len(res.items) - done
+        parts = [f"{len(res.items)} textos en pantalla"]
+        if pending:
+            parts.append(f"{pending} esperando a que el texto se estabilice")
+        if res.ocr_ms:
+            parts.append(f"lectura {res.ocr_ms:.0f} ms")
+        if res.translate_ms:
+            parts.append(f"traducción {res.translate_ms:.0f} ms")
+        if res.requests:
+            parts.append(f"{res.requests} peticiones de traducción")
+        if res.improving:
+            parts.append(f"mejorando {res.improving} en segundo plano")
+        self._set_status(" · ".join(parts))
+
+    def _set_running_ui(self, running: bool) -> None:
+        self.run_btn.setText("■  Detener traducción" if running else "▶  Iniciar traducción")
+        self.run_btn.setProperty("running", "true" if running else "false")
+        self.run_btn.style().unpolish(self.run_btn)
+        self.run_btn.style().polish(self.run_btn)
+        if hasattr(self, "tray_toggle"):
+            self.tray_toggle.setText("Detener traducción" if running else "Iniciar traducción")
+
+    def _set_status(self, text: str) -> None:
+        self.status_label.setText(text)
+
+    def _refresh_own_windows(self) -> None:
+        if not IS_WINDOWS or self.worker is None:
+            return
+        self._own_hwnds = [int(w.winId()) for w in QApplication.topLevelWidgets()
+                           if w.isVisible() and not isinstance(w, (OverlayBase, RegionSelector))]
+        self._fs_checks += 1
+        if self._fs_checks % 4 == 0:  # cada 2 s
+            exclusive = win32.exclusive_fullscreen_running()
+            self.warn_label.setVisible(exclusive)
+            if exclusive:
+                self.warn_label.setText(
+                    "El juego está en pantalla completa EXCLUSIVA: Windows no deja dibujar nada encima. "
+                    "En las opciones de vídeo del juego elige «Ventana sin bordes» (Borderless) o «Ventana».")
+
+    def _on_foreground_changed(self, _hwnd: int) -> None:
+        if (self.overlay is not None and self.worker is not None and self.source is not None
+                and self.source.kind == "window" and self.cfg.translation.pause_when_unfocused
+                and not win32.is_game_foreground(self.source.hwnd)):
+            self.overlay.clear()  # al cambiar de ventana se ocultan las traducciones al instante
+            return
+        if self.overlay is not None and self.overlay.isVisible():
+            self.overlay.keep_on_top()
+            QTimer.singleShot(150, self.overlay.keep_on_top)  # el juego a veces se reafirma justo después
+            QTimer.singleShot(600, self.overlay.keep_on_top)
+
+    def save_snapshot(self) -> None:
+        """Imagen del juego + lo que dibuja el overlay, para enseñar exactamente lo que se ve."""
+        if self.source is None:
+            self._restore_source()
+        if self.source is None:
+            self._warn("Primero elige qué capturar.")
+            return
+        grabber = Grabber(self.source, self.cfg.source.capture_method)
+        try:
+            frame = grabber.grab(use_region=False)
+        finally:
+            grabber.close()
+        if frame is None:
+            self._warn("No se puede capturar la fuente ahora mismo.")
+            return
+        img = bgr_to_qimage(frame.image)
+        sx, sy, sw, sh = frame.source_rect
+        if self.overlay is not None and self.overlay.isVisible():
+            pm = self.overlay.grab()
+            rect = win32.window_rect(int(self.overlay.winId())) if IS_WINDOWS else None
+            if rect is None:
+                dpr = self.overlay.devicePixelRatioF() or 1.0
+                g = self.overlay.geometry()
+                rect = (int(g.x() * dpr), int(g.y() * dpr), int(g.width() * dpr), int(g.height() * dpr))
+            painter = QPainter(img)
+            painter.drawPixmap(QRect(rect[0] - frame.left, rect[1] - frame.top, rect[2], rect[3]), pm)
+            painter.end()
+        folder = Path.home() / "Pictures" / APP_NAME.replace(" ", "")
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / time.strftime("captura-%Y%m%d-%H%M%S.png")
+        img.save(str(path))
+        self.statusBar().showMessage(f"Captura guardada en {path}", 10000)
+        log.info("Captura con traducciones guardada en %s", path)
+
+    def test_overlay(self) -> None:
+        if self.source is None:
+            self._restore_source()
+        self._ensure_overlay()
+        if isinstance(self.overlay, InplaceOverlay) and self.source is not None:
+            rect = source_rect(self.source)
+            if rect:
+                self.overlay.cover(rect)
+        self.overlay.show()
+        self.overlay.keep_on_top()
+        self.overlay.show_test(5.0)
+        if self.worker is None:
+            QTimer.singleShot(5300, lambda: self.overlay.hide() if self.worker is None and self.overlay
+                              and not getattr(self.overlay, "edit_mode", False) else None)
+        self.statusBar().showMessage("Mira el juego: debería verse «Ariadna Guide se ve encima del juego». "
+                                     "Si no aparece, el juego está tapando el overlay.", 8000)
+
+    # ============================================================ overlay
+    def _ensure_overlay(self) -> None:
+        want = PanelOverlay if self.cfg.overlay.mode == "panel" else InplaceOverlay
+        if isinstance(self.overlay, want):
+            self.overlay.target_hwnd = self.source.hwnd if self.source and self.source.kind == "window" else 0
+            if not self.overlay_hidden:
+                self.overlay.show()
+            return
+        if self.overlay is not None:
+            self.overlay.close()
+            self.overlay.deleteLater()
+        self.overlay = want(self.cfg.overlay)
+        self.overlay.capture_excluded.connect(self._on_capture_excluded)
+        self.overlay.target_hwnd = self.source.hwnd if self.source and self.source.kind == "window" else 0
+        if isinstance(self.overlay, PanelOverlay):
+            self.overlay.geometry_committed.connect(self._on_panel_geometry)
+            self.overlay.edit_mode_changed.connect(self._on_edit_mode_changed)
+        self.move_btn.setEnabled(isinstance(self.overlay, PanelOverlay))
+        if not self.overlay_hidden:
+            self.overlay.show()
+
+    def _on_capture_excluded(self, ok: bool) -> None:
+        if self.worker is not None:
+            self.worker.filter_own_output = not ok
+        if not ok and self.overlay is not None and not self.overlay.allow_capture():
+            self.statusBar().showMessage("Aviso: este Windows no permite ocultar el overlay de la captura; "
+                                         "se filtrará su texto para no traducirlo dos veces.", 10000)
+
+    def _on_mode_changed(self) -> None:
+        self.cfg.overlay.mode = self.mode_combo.currentData()
+        self.cfg.save()
+        self.move_btn.setEnabled(self.cfg.overlay.mode == "panel")
+        if self.overlay is not None:
+            self._ensure_overlay()
+
+    def toggle_overlay(self) -> None:
+        self.overlay_hidden = not self.overlay_hidden
+        if self.overlay:
+            self.overlay.setVisible(not self.overlay_hidden)
+            if self.overlay_hidden:
+                self.overlay.clear()
+        self.statusBar().showMessage("Traducciones ocultas" if self.overlay_hidden else "Traducciones visibles", 3000)
+
+    def toggle_original(self) -> None:
+        self.cfg.overlay.show_original = not self.cfg.overlay.show_original
+        self.cfg.save()
+        if self.overlay:
+            self.overlay.apply_style(self.cfg.overlay)
+
+    def _on_move_toggled(self, on: bool) -> None:
+        if self.cfg.overlay.mode != "panel":
+            self.move_btn.setChecked(False)
+            return
+        self._ensure_overlay()
+        if isinstance(self.overlay, PanelOverlay):
+            self.overlay.set_edit_mode(on)
+
+    def _on_edit_mode_changed(self, on: bool) -> None:
+        self.move_btn.blockSignals(True)
+        self.move_btn.setChecked(on)
+        self.move_btn.setText("Terminar de mover" if on else "Mover / redimensionar panel")
+        self.move_btn.blockSignals(False)
+        if not on and self.worker is None and self.overlay is not None:
+            self.overlay.hide()
+
+    def _on_panel_geometry(self, geom: list) -> None:
+        self.cfg.overlay.panel_geometry = [int(v) for v in geom]
+        self.cfg.save()
+
+    # ============================================================ glossary
+    def _fill_games(self) -> None:
+        current = self.cfg.glossary.game
+        self.game_combo.blockSignals(True)
+        self.game_combo.clear()
+        for g in dict.fromkeys([current, *self.glossary.games()]):
+            self.game_combo.addItem(g)
+        self.game_combo.setCurrentText(current)
+        self.game_combo.blockSignals(False)
+
+    def _on_game_changed(self) -> None:
+        game = self.game_combo.currentText().strip()
+        if not game or game == self.cfg.glossary.game:
+            return
+        self.cfg.glossary.game = game
+        self.cfg.save()
+        self._update_fan_label()
+        self._restart_if_running()
+
+    def game_title(self) -> str:
+        """Nombre con el que buscar el juego: el título de su ventana o el nombre del glosario."""
+        if self.source is not None and self.source.kind == "window":
+            return self.source.title
+        game = self.cfg.glossary.game
+        info = self.glossary.web_info(game)
+        return (info or {}).get("query") or ("" if game == "General" else game)
+
+    def lookup_game(self, force: bool = False, title: str | None = None) -> None:
+        """Busca en internet los nombres del juego (una vez cada 30 días por juego) sin bloquear nada."""
+        gcfg = self.cfg.glossary
+        title = (title or self.game_title()).strip()
+        if not title or (not force and not gcfg.web_lookup):
+            return
+        game = gcfg.game
+        if not force and (not self.glossary.needs_web_lookup(game) or game in self._lookup_tried):
+            return
+        if self._lookup_thread is not None and self._lookup_thread.isRunning():
+            return
+        self._lookup_tried.add(game)
+        t = WebLookupThread(title, self.cfg.translation.source_lang, self.cfg.translation.target_lang, self)
+        t.progress.connect(lambda m: self.statusBar().showMessage(m, 8000))
+        t.failed.connect(lambda m: self.statusBar().showMessage(m, 10000))
+
+        def done(info) -> None:
+            n = self.glossary.add_web_terms(game, info.terms, {"query": info.query, "qid": info.qid,
+                                                              "label": info.label, "wikis": info.fandom_wikis})
+            name = info.label or info.query
+            self.statusBar().showMessage(f"Ariadna Guide conoce ya {n} nombres de «{name}» (personajes, lugares "
+                                         "y conceptos): no se traducirán.", 12000)
+            self.lookup_finished.emit(game)
+
+        t.found.connect(done)
+        self._lookup_thread = t
+        t.start()
+
+    # ============================================================ fan
+    def _game_identity(self) -> tuple[str, str, str, str]:
+        game = self.cfg.glossary.game
+        qid = (self.glossary.web_info(game) or {}).get("qid", "")
+        process = self.source.process if self.source is not None and self.source.kind == "window" else ""
+        return game, self.game_title(), qid, process
+
+    def _fan_packs(self) -> list:
+        game, title, qid, process = self._game_identity()
+        return self.fan_store.packs_for(game_id=game or process, title=title, qid=qid,
+                                        target_lang=self.cfg.translation.target_lang)
+
+    def _update_fan_label(self) -> None:
+        packs = self._fan_packs()
+        if packs:
+            self.fan_label.setText(", ".join(f"{p.name} ({len(p.lines)} líneas)" for p in packs))
+        else:
+            self.fan_label.setText("Ninguna activa para este juego")
+
+    def open_fan(self) -> None:
+        game, title, qid, process = self._game_identity()
+        dlg = FanDialog(self.fan_store, self.glossary, self.cache, self.cfg, game, title, qid, process, self)
+        dlg.exec()
+        if dlg.changed:
+            self.cfg.save()
+            self._update_fan_label()
+            self._restart_if_running()
+
+    def open_glossary(self) -> None:
+        GlossaryDialog(self.glossary, self.cfg.glossary.game, self).exec()
+        self._fill_games()
+        # Los cambios del glosario se aplican solos: el pipeline detecta la nueva versión
+
+    # ============================================================ hotkeys
+    def _register_hotkeys(self) -> None:
+        bindings = {k: getattr(self.cfg.hotkeys, k) for k in HOTKEY_LABELS}
+        failed = self.hotkeys.start(bindings)
+        lines = [f"{HOTKEY_LABELS[k]}: {v}" for k, v in bindings.items()]
+        text = "Atajos globales — " + " · ".join(lines)
+        if not IS_WINDOWS:
+            text = "Los atajos globales solo están disponibles en Windows."
+        elif failed:
+            text += "\nNo se pudieron registrar: " + "; ".join(failed)
+        self.hotkey_label.setText(text)
+
+    def _on_hotkey(self, action: str) -> None:
+        if action == "toggle_overlay":
+            self.toggle_overlay()
+        elif action == "toggle_running":
+            self.toggle_running()
+        elif action == "edit_panel":
+            self.move_btn.setChecked(not self.move_btn.isChecked())
+        elif action == "select_region":
+            self.select_region()
+        elif action == "toggle_original":
+            self.toggle_original()
+        elif action == "save_snapshot":
+            self.save_snapshot()
+
+    # ============================================================ settings
+    def _on_quick_setting(self) -> None:
+        self.cfg.translation.source_lang = self.src_combo.currentData()
+        self.cfg.translation.target_lang = self.tgt_combo.currentData()
+        if self.translator_combo.currentData():
+            self.cfg.translation.translator = self.translator_combo.currentData()
+        self.cfg.save()
+        self._restart_if_running()
+
+    def open_settings(self) -> None:
+        dlg = SettingsDialog(self.cfg, self.cache, self)
+        if not dlg.exec():
+            return
+        old = self.cfg
+        self.cfg = dlg.cfg
+        # conserva lo que se cambia fuera del diálogo
+        self.cfg.source.kind, self.cfg.source.region = old.source.kind, old.source.region
+        self.cfg.save()
+        self.translator_combo.blockSignals(True)
+        self.translator_combo.setCurrentIndex(max(0, self.translator_combo.findData(self.cfg.translation.translator)))
+        self.translator_combo.blockSignals(False)
+        self.apply_theme()
+        if self.overlay:
+            self.overlay.apply_style(self.cfg.overlay)
+        if old.hotkeys != self.cfg.hotkeys:
+            self._register_hotkeys()
+        self.cfg.glossary.game = old.glossary.game
+        if (old.translation != self.cfg.translation or old.glossary != self.cfg.glossary
+                or old.source.capture_method != self.cfg.source.capture_method):
+            self._restart_if_running()
+
+    # ============================================================ window
+    def show_normal(self) -> None:
+        self.show()
+        self.setWindowState(self.windowState() & ~Qt.WindowMinimized)
+        self.raise_()
+        self.activateWindow()
+
+    def closeEvent(self, event):
+        if (not self._quitting and self.cfg.ui.minimize_to_tray and self.tray.isVisible()):
+            event.ignore()
+            self.hide()
+            if not self._tray_hint_shown:
+                self.tray.showMessage(APP_NAME, "Sigue funcionando en la bandeja del sistema.",
+                                      QSystemTrayIcon.Information, 3000)
+                self._tray_hint_shown = True
+            return
+        self._shutdown()
+        event.accept()
+        QApplication.instance().quit()
+
+    def quit(self) -> None:
+        self._quitting = True
+        self._shutdown()
+        QApplication.instance().quit()
+
+    def _shutdown(self) -> None:
+        if getattr(self, "_shut", False):
+            return
+        self._shut = True
+        if self.worker is not None:
+            self.stop()
+        self.hotkeys.stop()
+        self._fg_watcher.close()
+        if self.overlay:
+            self.overlay.close()
+        self.tray.hide()
+        self.cfg.save()
+        self.cache.close()
+        self.glossary.close()
+
+    def _warn(self, text: str) -> None:
+        QMessageBox.warning(self, APP_NAME, text)
+
+    def _about(self) -> None:
+        QMessageBox.about(self, f"Acerca de {APP_NAME}",
+                          f"<b>{APP_NAME}</b> {VERSION}<br>{APP_TAGLINE}.<br><br>"
+                          "Capa 1: traducción en pantalla mediante OCR, sin tocar el juego.<br>"
+                          f"Datos y caché en: {app_data_dir()}")
+
+
+def default_target_lang() -> str:
+    code = QLocale.system().name().split("_")[0]
+    return code if any(code == c for c, _ in LANGUAGES[1:]) else "es"

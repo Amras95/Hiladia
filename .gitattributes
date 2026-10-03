@@ -1,0 +1,9 @@
+# Finales de línea: el repositorio guarda LF; los .bat se dejan en CRLF para que Windows los ejecute bien
+* text=auto
+*.bat text eol=crlf
+*.py text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.txt text eol=lf
+*.ico binary
+*.png binary
