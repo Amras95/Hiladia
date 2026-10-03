@@ -35,7 +35,7 @@ GONE_FRAMES = 3  # fotogramas seguidos sin encontrar el texto para darlo por des
 
 
 class TextTracker:
-    def __init__(self, scale: float = TRACK_SCALE, threshold: float = 0.7, max_targets: int = 12):
+    def __init__(self, scale: float = TRACK_SCALE, threshold: float = 0.7, max_targets: int = 40):
         self.scale = scale
         self.threshold = threshold
         self.max_targets = max_targets

@@ -36,6 +36,7 @@ SETTLE = 0.15             # s: espera antes de poner la traducción completa de 
 REVEAL_CPS = 90.0         # letras por segundo al "escribir" la traducción (más rápido si es larga)
 REVEAL_MAX = 0.35         # s: tiempo máximo en escribir una traducción entera
 GONE_BLOCK = 1.2          # s: tras desaparecer, no se vuelve a poner por una lectura antigua del OCR
+PROVISIONAL_WAIT = 1.0   # s: con una traducción rápida provisional, se espera a la buena antes de ponerla
 TRACK_TRUST = 0.35       # s: tras moverlo el rastreador, su posición vale más que la (atrasada) del OCR
 MOVED_REACH = 6.0         # un texto que se desplaza hasta 6 alturas de línea sigue siendo el mismo
 TRACKED_PERSIST = 0.45    # s: si el rastreador deja de verlo y el OCR tampoco lo lee, se quita
@@ -324,11 +325,20 @@ class OverlayBase(QWidget):
             # el rastreador lo está moviendo y sabe dónde está AHORA; la lectura del OCR es de hace un momento.
             # (Si hace rato que no lo mueve, vale el OCR: el texto ya se paró donde lo ha leído.)
             it = replace(it, rect=e.item.rect)
-        if (it.translation or "") != (e.item.translation or ""):
+        if self._held(e, now) and not getattr(it, "provisional", False):
+            # llegó la buena mientras se esperaba: se pone esa directamente (la provisional no llegó a verse)
+            e.first_seen = e.reveal_start = e.text_changed = now
+            e.reveal_from = 0 if getattr(it, "role", "") == "dialogue" else len(it.translation or "")
+        elif (it.translation or "") != (e.item.translation or ""):
             # traducción mejor (la buena llegó en segundo plano): se reescribe desde donde cambia
             e.reveal_from = min(_common_prefix(e.item.translation or "", it.translation or ""), e.visible_chars(now))
             e.reveal_start = e.text_changed = now
         e.item, e.last_seen, e.confirmed, e.missed = it, now, now, 0
+
+    @staticmethod
+    def _held(e: _Entry, now: float) -> bool:
+        """¿Se está esperando a la traducción buena antes de enseñar la provisional? (así no se ve cambiar)"""
+        return bool(getattr(e.item, "provisional", False)) and SMOOTH[0] and now - e.first_seen < PROVISIONAL_WAIT
 
     def _apply_pending(self, e: _Entry, now: float) -> None:
         it, e.pending = e.pending, None
@@ -422,7 +432,7 @@ class OverlayBase(QWidget):
             if e.pending is not None and e.pending_due <= now:
                 self._apply_pending(e, now)
         for e in self.entries.values():
-            busy |= e.pending is not None
+            busy |= e.pending is not None or self._held(e, now)
             busy |= self._step_motion(e, now, dt)
             busy |= e.visible_chars(now) < len(e.item.translation or "") or now - e.first_seen < FADE_IN
         self._fading = [(e, t) for e, t in self._fading if now - t < FADE_OUT]
@@ -658,7 +668,10 @@ class InplaceOverlay(OverlayBase):
         dpr = self.devicePixelRatioF() or 1.0
         drawn: list[tuple[TranslatedItem, float, int]] = []   # (elemento en su posición dibujada, opacidad, letras)
         for e in self.entries.values():
-            alpha = min(1.0, (now - e.first_seen) / FADE_IN) if SMOOTH[0] else 1.0
+            if self._held(e, now):
+                continue  # aún no: la buena está a punto de llegar
+            start = e.first_seen + (PROVISIONAL_WAIT if getattr(e.item, "provisional", False) else 0.0)
+            alpha = min(1.0, (now - start) / FADE_IN) if SMOOTH[0] else 1.0
             rect = tuple(int(round(v)) for v in e.shown)
             drawn.append((replace(e.item, rect=rect), alpha, e.visible_chars(now)))
         for e, t in self._fading:

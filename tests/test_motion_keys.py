@@ -176,9 +176,15 @@ def test_pipeline_reuses_the_translation_of_text_that_moved():
     keys = TranslationPipeline._reuse_moved(fake, ["Gamep1ay", "Audio"], [("Gamep1ay", (170, 200, 152, 34), st),
                                                                         ("Audio", (100, 270, 90, 34), st)])
     assert keys == ["Gamep1ay".replace("Gamep1ay", "Gameplay"), "Audio"]
-    # en el mismo sitio, un texto distinto es otro texto (no se reutiliza)
+    # en el mismo sitio, una lectura casi igual (el OCR cambió una letra) es la misma frase
     keys = TranslationPipeline._reuse_moved(fake, ["Gamep1ay"], [("Gamep1ay", (100, 200, 150, 34), st)])
-    assert keys == ["Gamep1ay"]
+    assert keys == ["Gameplay"]
+    # ... pero un texto que se está escribiendo (empieza igual y crece) es texto nuevo
+    fake._recent["Well, we lost the"] = ((100, 300, 300, 34), 1, now)
+    fake._translations["Well, we lost the"] = "Bueno, perdimos el"
+    keys = TranslationPipeline._reuse_moved(fake, ["Well, we lost the case"], [("Well, we lost the case",
+                                                                               (100, 300, 310, 34), st)])
+    assert keys == ["Well, we lost the case"]
     # si el original sigue en pantalla, el parecido es otro botón
     keys = TranslationPipeline._reuse_moved(fake, ["Gameplay", "Gamep1ay"],
                                             [("Gameplay", (100, 200, 150, 34), st), ("Gamep1ay", (170, 300, 150, 34), st)])

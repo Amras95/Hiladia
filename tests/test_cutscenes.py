@@ -297,3 +297,80 @@ def test_letters_that_have_not_appeared_yet_are_already_erased(tmp_path):
     # donde van a salir las letras ya está borrado: el fondo limpio no tiene "tinta" de la frase entera
     letters = np.abs(region - plate.astype(int)).max(axis=2) > 80
     assert letters.sum() > 200 and (alpha[letters] > 100).mean() > 0.95
+
+
+def test_lines_that_went_by_too_fast_are_read_again_later_from_the_saved_images(tmp_path):
+    from a11y.layers.cutscene import shot_id
+    from a11y.ocr import create_ocr
+
+    try:
+        ocr = create_ocr("auto", "en")
+    except Exception:
+        pytest.skip("sin OCR")
+    mem = CutsceneMemory(tmp_path, "fast")
+    fr = (0, 0, W, H)
+    # la cinemática pasó tan deprisa que en directo solo se recordaron dos frases (B y C), pero se guardaron
+    # las imágenes de todo: también la frase de antes (A) y las frases a medio escribir
+    t = 10.0
+    for k in "ABC":
+        for f in (0.3, 0.7, 1.0, 1.0):
+            mem.keep_frame(scene(LINES[k], f), fr, t)
+            t += 0.5
+    mem.jobs.append({"run": [shot_id(LINES["B"]), shot_id(LINES["C"])], "t0": 9.0, "t1": t})
+    mem.runs.append([shot_id(LINES["B"]), shot_id(LINES["C"])])
+
+    class Tr(Translator):
+        name = "t"
+
+        def translate_many(self, texts, s, t):
+            return ["ES " + x for x in texts]
+
+    p = TranslationPipeline(None, ocr, TranslationService(Tr(), None, "en", "es"), TranslationConfig())
+    p.cutscenes = mem
+    now = 1000.0
+    for _ in range(20):
+        p._offline_step(now)
+        now += 1.0
+        if not mem.jobs and p._offline_job is None:
+            break
+    assert [mem.shots[s].key for s in mem.runs[0]] == [LINES["A"], LINES["B"], LINES["C"]]
+    assert all(mem.template(s) is not None for s in mem.runs[0])
+
+
+def test_our_own_translation_seen_by_the_capture_is_not_translated_again():
+    sent = []
+    reads = [[("Could not load the save data of the demo version.", 300)],
+             [("No se han podido cargar los datos guardados de la versión demo.", 300)],     # nuestra traducción
+             [("No se han cargado los datos guardados de la versión de demostraci6n.", 300)]]  # ... mal leída
+
+    class Ocr(OcrEngine):
+        i = -1
+
+        def recognize(self, img):
+            self.i += 1
+            return [OcrLine(t, 100, y, 700, 40, 0.95) for t, y in reads[min(self.i, 2)]]
+
+    class Grab:
+        i = 0
+
+        def grab(self):
+            self.i += 1
+            return Frame(np.random.default_rng(self.i).integers(0, 255, (540, 960, 3), dtype=np.uint8), 0, 0,
+                         (0, 0, 960, 540))
+
+        def close(self):
+            pass
+
+    class Tr(Translator):
+        name = "t"
+
+        def translate_many(self, texts, s, t):
+            sent.extend(texts)
+            return ["No se han podido cargar los datos guardados de la versión demo." for _ in texts]
+
+    p = TranslationPipeline(Grab(), Ocr(), TranslationService(Tr(), None, "en", "es"),
+                            TranslationConfig(stability_passes=1, ignore_dimmed=False, source_lang="en"))
+    results = [p.step() for _ in range(3)]
+    assert sent == ["Could not load the save data of the demo version."]          # una sola vez
+    for res in results:
+        assert [it.key for it in res.items] == ["Could not load the save data of the demo version."]

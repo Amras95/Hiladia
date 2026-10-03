@@ -236,6 +236,11 @@ class TranslationService:
         with self._cond:
             return len(self._queue)
 
+    def upgrading(self, text: str) -> bool:
+        """¿Se está esperando la traducción buena de este texto? (ahora hay la rápida, provisional)"""
+        with self._cond:
+            return text in self._queued
+
     def pop_upgrades(self) -> dict[str, str]:
         """Traducciones mejoradas desde la última llamada (para cambiar las de pantalla)."""
         with self._cond:

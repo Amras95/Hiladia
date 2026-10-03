@@ -40,6 +40,9 @@ ARMED_FOR = 8.0      # s que se sigue esperando la siguiente frase de la cinemá
 THUMB = (32, 18)     # miniatura de la pantalla para reconocer los segundos de antes de una cinemática
 LEAD_KEEP = 6.0      # s de miniaturas que se guardan
 LEAD_DIFF = 7.0      # diferencia media máxima (0-255) para dar por buena una miniatura
+BACKLOG_SECONDS = 90.0  # se guardan (comprimidas, en memoria) las imágenes del último minuto y medio...
+BACKLOG_EVERY = 0.4     # ... como mucho una cada 0,4 s, y solo cuando la pantalla cambia
+BACKLOG_BEFORE = 10.0   # al recordar una cinemática se repasa también lo que hubo hasta 10 s antes
 MARGIN = 12          # px (del recorte) alrededor de donde salía, por si se mueve un poco
 MAX_SHOTS = 1500     # por juego
 MAX_DUR = 15.0       # s: más que esto no es lo que tarda en escribirse una frase
@@ -97,6 +100,9 @@ class CutsceneMemory:
         self._thumbs: deque = deque()                  # (cuándo, miniatura) de los últimos segundos
         self.leads: dict[str, list] = {}               # cinemática -> miniaturas de los segundos de antes
         self._run_lead: list = []
+        self._run_t0 = 0.0
+        self._backlog: deque = deque()                 # (cuándo, imagen en JPEG, rect) del último minuto y medio
+        self.jobs: list[dict] = []                     # cinemáticas pendientes de repasar
         self._load()
 
     # ------------------------------------------------------------ disco
@@ -186,6 +192,7 @@ class CutsceneMemory:
             if p["auto"] or auto:
                 if not self._run:
                     self._run_lead = self._lead_for(p["started"])   # cómo era la pantalla justo antes
+                    self._run_t0 = p["started"]
                 self._commit(p)
             if not auto and self._run:
                 self._close_run()
@@ -207,8 +214,74 @@ class CutsceneMemory:
                 self.leads["|".join(self._run)] = self._run_lead
             self._dirty = True
             log.info("Cinemática recordada: %d frases", len(self._run))
+            # Lo que pasó demasiado deprisa para traducirlo en directo se repasa después, con calma, con las
+            # imágenes guardadas (desde unos segundos antes de que empezara)
+            self.jobs.append({"run": list(self._run), "t0": self._run_t0 - BACKLOG_BEFORE,
+                              "t1": time.monotonic() + 0.5})
         self._run = []
         self.save()
+
+    # ------------------------------------------- repaso de lo que pasó deprisa
+    def keep_frame(self, image: np.ndarray, frame_rect: tuple, now: float) -> None:
+        """Imagen de la pantalla (cuando cambia), comprimida, para repasarla después si era una cinemática."""
+        import cv2
+
+        if self._backlog and now - self._backlog[-1][0] < BACKLOG_EVERY:
+            return
+        ok, jpg = cv2.imencode(".jpg", np.ascontiguousarray(image[..., :3]), [cv2.IMWRITE_JPEG_QUALITY, 88])
+        if ok:
+            self._backlog.append((now, jpg, tuple(frame_rect)))
+        while self._backlog and now - self._backlog[0][0] > BACKLOG_SECONDS:
+            self._backlog.popleft()
+
+    def take_job(self) -> dict | None:
+        """Siguiente cinemática que repasar, con sus imágenes (o None)."""
+        while self.jobs:
+            job = self.jobs.pop(0)
+            if job.get("frames"):
+                return job   # ya tenía sus imágenes (se está reintentando)
+            frames = [f for f in self._backlog if job["t0"] <= f[0] <= job["t1"]]
+            before = [f for f in self._backlog if job["t0"] - 4.0 <= f[0] < job["t0"] + BACKLOG_BEFORE]
+            if frames:
+                job["frames"], job["before"] = frames, before
+                return job
+        return None
+
+    def apply_offline(self, job: dict, lines: list[dict]) -> int:
+        """Resultado del repaso: todas las frases de la cinemática, en orden, con su recorte y su duración.
+        Sustituye a la versión grabada en directo (a la que le pueden faltar frases). Devuelve cuántas hay."""
+        import cv2
+
+        sids = []
+        for ln in lines:
+            self._store(ln["item"], ln["small"], ln["frame"], ln["dur"])
+            sid = shot_id(ln["item"].key)
+            if sid in self.shots and (not sids or sids[-1] != sid):
+                sids.append(sid)
+        if len(sids) < 2:
+            return 0
+        old = job["run"]
+        if old in self.runs:
+            i = self.runs.index(old)
+            self.runs[i] = sids
+        elif sids not in self.runs:
+            self.runs.append(sids)
+        lead = self.leads.pop("|".join(old), None)
+        first_t = lines[0]["t"]
+        thumbs = []
+        for want in (3.0, 2.0, 1.0):   # cómo era la pantalla 1-3 s antes de la primera frase
+            cands = [f for f in job.get("before", []) if 0.4 < first_t - f[0] < want + 0.6]
+            if cands:
+                f = min(cands, key=lambda f: abs((first_t - f[0]) - want))
+                img = cv2.imdecode(f[1], cv2.IMREAD_GRAYSCALE)
+                small = cv2.resize(img, None, fx=SCALE, fy=SCALE, interpolation=cv2.INTER_AREA)
+                thumbs.append(cv2.resize(small, THUMB, interpolation=cv2.INTER_AREA).astype(int).ravel().tolist())
+        if thumbs or lead:
+            self.leads["|".join(sids)] = thumbs or lead
+        self._dirty = True
+        self.save(force=True)
+        log.info("Cinemática repasada: %d frases (en directo se habían recordado %d)", len(sids), len(old))
+        return len(sids)
 
     def _store(self, it, small: np.ndarray, frame_rect: tuple, dur: float = 0.0) -> None:
         import cv2

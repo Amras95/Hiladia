@@ -222,6 +222,24 @@ van, y cómo era la pantalla unos segundos antes de que empezara. La próxima ve
 - Los recortes se quedan en tu PC (carpeta de datos → `cinematicas`) y nunca se suben.
 - Se puede desactivar en *Ajustes → Traducción → Recordar las cinemáticas*.
 
+Si una cinemática pasa tan deprisa que no da tiempo a traducirla entera, la app guarda (en memoria, comprimidas)
+las imágenes del último minuto y medio. Cuando la pantalla se queda quieta, repasa con calma esas imágenes
+(desde unos segundos antes de que empezara), lee todas sus frases y las traduce, así que la próxima vez salen
+todas al instante.
+
+**Panel de subtítulos** (*Ajustes → Apariencia*): las últimas frases traducidas se quedan un rato más, quietas a la
+derecha, a la izquierda o abajo, para leerlas con calma aunque el juego vaya muy rápido.
+
+### Mucho texto en pantalla
+
+- **Texto pequeño (MMO, menús densos):** si hay mucho texto pequeño, durante un rato se lee a resolución completa.
+- **Una frase, una traducción y una letra:** si el OCR lee la misma frase con alguna letra distinta, o los colores
+  medidos cambian un poco, sigue siendo la misma frase: no se traduce otra vez ni cambia de letra.
+- **Texto que ya está en español:** no se traduce ni se tapa. Si la captura llega a ver nuestras propias
+  traducciones (algunos juegos a pantalla completa), se reconocen y no se vuelven a traducir.
+- **Sin cambios a la vista:** con dos velocidades, la traducción rápida espera un momento (hasta 1 s) a la buena,
+  para que no se vea cambiar una por otra.
+
 ### Teclas y palabras de colores dentro de las frases
 
 - **Iconos de tecla** («…lo reunido con [Q], y luego lo conecto con [T].»): la frase se traduce entera, con la

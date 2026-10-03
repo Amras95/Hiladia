@@ -92,6 +92,7 @@ class MainWindow(QMainWindow):
         self.tracker = None
         self.font_matcher = None
         self.input_watch = None   # ¿pulsa el jugador algo? (para reconocer las cinemáticas)
+        self.subtitles = None     # panel de subtítulos (últimas frases, quietas a un lado)
         self.narrator = None
         self.speakers = None
         self._retiring: list = []   # hilos que se están cerrando solos tras «Detener»
@@ -536,6 +537,7 @@ class MainWindow(QMainWindow):
         self.worker.failed.connect(self._on_failed)
         self.worker.finished.connect(self._on_worker_finished)
         self.worker.start()
+        self._ensure_subtitles()
         self._set_running_ui(True)
         self.lookup_game()
 
@@ -658,6 +660,7 @@ class MainWindow(QMainWindow):
             self.input_watch.close()
             self.input_watch = None
         w, self.worker = self.worker, None
+        self._ensure_subtitles()   # sin traducción en marcha, el panel de subtítulos se quita
         if w is not None:
             w.stop()
             threads.append(w)
@@ -712,6 +715,8 @@ class MainWindow(QMainWindow):
                     self.font_matcher.offer(st.sig, st.sample, st.sample_ink_h, st.line_h, st.sample_text)
         if self.overlay and not self.overlay_hidden:
             self.overlay.update_result(res)
+            if self.subtitles is not None:
+                self.subtitles.feed(res)
         if res.learned:
             names = ", ".join(f"«{t}»" for t in res.learned)
             self.statusBar().showMessage(
@@ -954,6 +959,27 @@ class MainWindow(QMainWindow):
                                      "Si no aparece, el juego está tapando el overlay.", 8000)
 
     # ============================================================ overlay
+    def _ensure_subtitles(self) -> None:
+        """Panel de subtítulos (Ajustes → Apariencia): se crea, se cambia o se quita según los ajustes."""
+        from .subtitles import SubtitleLog
+
+        o = self.cfg.overlay
+        side = getattr(o, "subtitle_panel", "off")
+        if side == "off" or self.worker is None:
+            if self.subtitles is not None:
+                self.subtitles.close()
+                self.subtitles.deleteLater()
+                self.subtitles = None
+            return
+        if self.subtitles is not None and self.subtitles.side == side:
+            self.subtitles.seconds = float(o.subtitle_seconds)
+            return
+        if self.subtitles is not None:
+            self.subtitles.close()
+            self.subtitles.deleteLater()
+        self.subtitles = SubtitleLog(side, o.subtitle_seconds, 4, o.font_family, max(14, o.font_size))
+        self.subtitles.show()
+
     def _ensure_overlay(self) -> None:
         want = PanelOverlay if self.cfg.overlay.mode == "panel" else InplaceOverlay
         if isinstance(self.overlay, want):
@@ -1026,6 +1052,7 @@ class MainWindow(QMainWindow):
             pipeline.track_templates = self.tracker is not None
             if self.tracker is not None:
                 self.tracker.track_moves = o.track_motion
+        self._ensure_subtitles()
 
     def toggle_overlay(self) -> None:
         self.overlay_hidden = not self.overlay_hidden

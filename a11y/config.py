@@ -128,6 +128,8 @@ class OverlayConfig:
     smooth: bool = True              # aparición suave, traducción que se "escribe" y menos cambios al escribirse
     hide_from_capture: bool = True   # (obsoleto, sustituido por show_in_streams)
     show_in_streams: bool = False    # que las traducciones se vean en Discord, OBS, grabaciones y capturas
+    subtitle_panel: str = "off"      # últimas frases traducidas, quietas a un lado: "off" | "left" | "right" | "bottom"
+    subtitle_seconds: int = 15       # cuánto se queda cada frase en ese panel
 
 
 @dataclass

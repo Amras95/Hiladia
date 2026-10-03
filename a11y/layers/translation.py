@@ -18,6 +18,7 @@ from ..capture import Frame, Grabber
 from ..config import TranslationConfig
 from ..ocr import CJK_LANGS, OcrEngine, filter_lines, group_lines, keep_paragraph, normalize
 from ..ocr.grouping import _is_label as is_label, strip_keycap
+from .langguess import already_in
 from ..translate import TranslationError, TranslationService
 
 log = logging.getLogger(__name__)
@@ -84,6 +85,7 @@ class TranslatedItem:
     started: float = 0.0      # cuándo empezó a escribirse
     progress: float | None = None  # texto a medio escribir de una frase ya vista: parte escrita (0..1)
     instant: bool = False     # se pone entera de golpe (frase de una cinemática ya vista)
+    provisional: bool = False  # traducción rápida; la buena está llegando (se espera un momento a ponerla)
 
 
 _TITLE_TOKEN = re.compile(r"[^\W_]+")
@@ -612,6 +614,12 @@ def attach_edge_icons(img: np.ndarray, lines: list) -> list:
 _MARKER = re.compile(r"\[[A-Za-z0-9*]{1,2}\]")
 
 
+def _markup(text: str) -> tuple:
+    """Marcas de una clave (iconos de tecla y tramos resaltados): dos lecturas con distintas marcas no comparten
+    traducción (la de una no llevaría el icono o el color de la otra)."""
+    return len(_MARKER.findall(text)), text.count("{")
+
+
 def plain_text(text: str) -> str:
     """El texto sin las marcas internas: {resaltado} -> resaltado (los iconos «[Q]» se quedan)."""
     return text.replace("{", "").replace("}", "")
@@ -788,6 +796,12 @@ class TranslationPipeline:
         self.cutscenes = None                    # CutsceneMemory: frases de cinemáticas ya vistas
         self.input_watch = None                  # InputWatcher: ¿ha pulsado el jugador algo?
         self._cine_hits: dict = {}
+        self._offline_job: dict | None = None     # cinemática que se está repasando
+        self._offline_at = 0.0
+        self._last_change_t = 0.0
+        self._dense_until = 0.0                   # hasta cuándo se lee a resolución completa (mucho texto pequeño)
+        self._style_memo: dict[str, tuple] = {}   # clave -> (firma, letra, fondo, alto) de la primera lectura
+        self._overlay_in_capture = 0.0            # cuándo se vio por última vez nuestra traducción en la captura
         self._cine_prev: set = set()
         self._cine_since = 0.0
         self._mark_memo: dict[str, tuple] = {}    # texto sin marcas -> (clave con marcas, colores)
@@ -821,14 +835,53 @@ class TranslationPipeline:
 
     def _is_own_output(self, text: str) -> bool:
         """¿Es una traducción nuestra que el OCR ha leído en pantalla? (exacta o casi: el OCR cambia letras)"""
-        own = set(self._translations.values()) - set(self._translations.keys())
+        text = _MARKER.sub(" ", plain_text(text)).strip()
+        own = {_MARKER.sub(" ", plain_text(v)).strip() for k, v in self._translations.items() if v != k}
         if text in own:
             return True
-        on_screen = [it.translation for it in self._last_items if it.translation and it.translation != it.key]
+        on_screen = [_MARKER.sub(" ", plain_text(it.translation)).strip() for it in self._last_items
+                     if it.translation and it.translation != it.key]
         for tr in on_screen:
             if abs(len(tr) - len(text)) <= max(3, len(tr) // 5) and SequenceMatcher(None, tr, text).ratio() >= 0.85:
-                return True
+                # casi igual a una traducción que hay en pantalla, y en español (no una frase del juego parecida)
+                return self.filter_own_output or already_in(text, self.cfg.target_lang, self.cfg.source_lang)
         return False
+
+    def _drop_own_output(self, detected: list) -> list:
+        """La captura está viendo nuestras propias traducciones (pasa con algunos juegos y modos de pantalla
+        completa, o con «Mostrar en streams»). Lo que se lee en español es nuestro: no se vuelve a traducir (si
+        no, se "traduciría" una y otra vez, cada vez distinto y con otra letra). La frase original sigue debajo, así
+        que su traducción se queda puesta como estaba."""
+        drawn = [it for it in self._last_items if it.translation and it.translation != it.key]
+        own = [d for d in detected if self._is_own_output(d[0])
+               or (any(_rect_overlap(it.rect, d[1]) > 0.4 for it in drawn)
+                   and already_in(plain_text(d[0]), self.cfg.target_lang, self.cfg.source_lang))]
+        if not own:
+            return detected
+        self._overlay_in_capture = time.monotonic()
+        out = [d for d in detected if d not in own]
+        have = {normalize(d[0]) for d in out}
+        for it in self._last_items:
+            if it.key not in have and any(_rect_overlap(it.rect, d[1]) > 0.4 for d in own):
+                out.append((it.key, it.rect, it.style))
+                have.add(it.key)
+        return out
+
+    def _stable_style(self, keys: list[str], detected) -> None:
+        """La misma frase, siempre con el mismo aspecto (colores, tamaño y, por tanto, la misma letra): de una
+        lectura a otra los colores medidos cambian un poco (brillos, animaciones) y la fuente elegida podía
+        cambiar cada vez."""
+        for k, (_, _r, st) in zip(keys, detected):
+            if st is None:
+                continue
+            memo = self._style_memo.get(k)
+            if memo is None:
+                self._style_memo[k] = (st.sig, st.fg, st.bg, st.line_h)
+                if len(self._style_memo) > 2000:
+                    for old in list(self._style_memo)[:500]:
+                        del self._style_memo[old]
+            elif abs(memo[3] - st.line_h) <= max(3.0, 0.15 * memo[3]):
+                st.sig, st.fg, st.bg, st.line_h = memo
 
     def _mark_read(self) -> None:
         """La imagen actual pasa a ser la referencia (se acaba de leer con el OCR)."""
@@ -848,7 +901,7 @@ class TranslationPipeline:
         for other, tr in reversed(recent):
             if abs(len(other) - len(key)) > 2:
                 continue  # OCR: letras cambiadas; texto que crece (máquina de escribir): otra frase
-            if _NUMBERS.findall(other) != digits:
+            if _NUMBERS.findall(other) != digits or _markup(other) != _markup(key):
                 continue
             m = SequenceMatcher(None, other, key)
             if m.real_quick_ratio() >= 0.92 and m.quick_ratio() >= 0.92 and m.ratio() >= 0.92:
@@ -909,6 +962,8 @@ class TranslationPipeline:
             if k in self._translations:
                 continue
             twin = memory.similar(k)
+            if twin is not None and _markup(twin) != _markup(k):
+                twin = None   # la de antes no llevaba las teclas o los colores: su traducción tampoco
             if twin is not None:
                 want[k] = (twin, None)
                 continue
@@ -952,10 +1007,21 @@ class TranslationPipeline:
         img = frame.image
         h, w = img.shape[:2]
         scale = 1.0
-        if max(h, w) > self.cfg.max_ocr_side:
+        dense = time.monotonic() < self._dense_until
+        if max(h, w) > self.cfg.max_ocr_side and not dense:
             scale = self.cfg.max_ocr_side / float(max(h, w))
             img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
         lines = filter_lines(self.ocr.recognize(img), self.cfg.min_confidence)
+        # Mucho texto pequeño (interfaces como la de un MMO): a resolución reducida no se lee bien, así que
+        # durante un rato se lee a resolución completa (más lento, pero se lee todo)
+        if scale < 1.0 and len(lines) >= 10:
+            hs = sorted(l.h for l in lines)
+            if hs[int(len(hs) * 0.3)] < 16:
+                if not dense:
+                    log.info("Mucho texto pequeño en pantalla: se lee a resolución completa")
+                self._dense_until = time.monotonic() + 30.0
+        elif dense and len(lines) < 6:
+            self._dense_until = 0.0
         for line in lines:  # color de fondo de cada línea: separa placas de nombre, botones, etc.
             st1 = sample_style(img, line.x, line.y, line.w, line.h, 1)
             line.bg, line.fg = st1.bg, st1.fg
@@ -1062,6 +1128,7 @@ class TranslationPipeline:
             for it in self._last_items:
                 if it.key in upgraded:
                     it.translation = upgraded[it.key]
+                    it.provisional = False
         changed = self._frame_changed(frame) or self._refresh_due()
         cur = getattr(self, "_pending_small", None)
         prev_step, self._step_small = getattr(self, "_step_small", None), cur
@@ -1073,10 +1140,15 @@ class TranslationPipeline:
             self._watch_mouths(frame)
         cine_small = None
         self._cine_hits = {}
+        if changed:
+            self._last_change_t = time.monotonic()
         if self.cutscenes is not None:
             cine_small = self._cine_gray(frame)
             now0 = time.monotonic()
             self.cutscenes.note_frame(cine_small, now0)
+            if changed:   # se guarda la imagen por si luego resulta ser una cinemática que hay que repasar
+                self.cutscenes.keep_frame(frame.image, (frame.left, frame.top, frame.image.shape[1],
+                                                        frame.image.shape[0]), now0)
             if changed or self.cutscenes.armed(now0):
                 # Cinemática ya vista: la frase que empieza a salir se reconoce por su recorte (sin esperar al OCR)
                 injected = self._cine_watch(frame, cine_small)
@@ -1089,6 +1161,7 @@ class TranslationPipeline:
             # El texto que sigue igual en pantalla ya es estable: se registra (glosario y editor de fans).
             self._seen = {k: max(v + 1, self.cfg.stability_passes) for k, v in self._seen.items()}
             learned = self._observe_stable([it.key for it in self._last_items])
+            self._offline_step(time.monotonic())   # pantalla quieta: se aprovecha para repasar cinemáticas
             return StepResult(learned=learned, live_note=self.live_note, items=list(self._last_items),
                               upgrade_error=self.service.upgrade_error, source_rect=frame.source_rect, changed=False,
                               requests=self.service.stats.requests, improving=self.service.pending_upgrades)
@@ -1101,8 +1174,7 @@ class TranslationPipeline:
             detected = self._ocr(frame)
             self._mark_read()
             result.ocr_ms = (time.perf_counter() - t0) * 1000
-            if self.filter_own_output:
-                detected = [d for d in detected if not self._is_own_output(d[0])]
+            detected = self._drop_own_output(detected)
             keys = {normalize(d[0]) for d in detected}
             self._seen = {k: self._seen.get(k, 0) + 1 for k in keys}
             if settled:
@@ -1113,12 +1185,16 @@ class TranslationPipeline:
             self._seen = {k: max(v + 1, self.cfg.stability_passes) for k, v in self._seen.items()}
 
         keys = self._stable_marks(self._reuse_moved([normalize(d[0]) for d in detected], detected), detected)
+        self._stable_style(keys, detected)
         cine_keys = self._cine_keys(keys, detected)
         if self.glossary is not None:
             result.learned = self._observe_stable(keys)
             if self.glossary.version != self._glossary_version:
                 self._glossary_version = self.glossary.version
                 self._translations.clear()  # se retraduce con los términos protegidos (la caché sigue valiendo)
+        for k in keys:
+            if k not in self._translations and already_in(plain_text(k), self.cfg.target_lang, self.cfg.source_lang):
+                self._translations[k] = k   # ya está en español: ni se traduce ni se tapa
         if self.game_title:
             for k in keys:
                 if k not in self._translations and self.game_title.matches(k):
@@ -1190,7 +1266,8 @@ class TranslationPipeline:
                 continue
             items.append(TranslatedItem(k, k, self._translations.get(k) or live.get(k), rect, style,
                                         live=k not in self._translations and k in live,
-                                        stuck=k not in self._translations and self._cooldown.get(k, 0) > now))
+                                        stuck=k not in self._translations and self._cooldown.get(k, 0) > now,
+                                        provisional=k in self._translations and self.service.upgrading(k)))
         if self._cine_hits:
             # las frases de la cinemática reconocidas mandan: entera, en su sitio, sin que el OCR la cambie
             items = self._with_cine(items)
@@ -1225,6 +1302,86 @@ class TranslationPipeline:
         return result
 
     # ------------------------------------------------------------ cinemáticas
+    def _offline_step(self, now: float) -> None:
+        """Repaso, con calma, de una cinemática que pasó demasiado deprisa: se lee con el OCR cada imagen guardada
+        (una por paso, solo con la pantalla quieta), se juntan sus frases y se traducen todas. La próxima vez que
+        pase, todas sus frases saldrán traducidas al instante."""
+        if self.cutscenes is None or now - self._last_change_t < 2.0 or now - self._offline_at < 0.8:
+            return
+        job = self._offline_job
+        if job is None:
+            job = self.cutscenes.take_job()
+            if job is None:
+                return
+            job["i"], job["found"] = 0, []
+            self._offline_job = job
+        self._offline_at = now
+        try:
+            if job["i"] < len(job["frames"]):
+                self._offline_read(job)
+            else:
+                self._offline_finish(job)
+        except Exception:
+            log.debug("No se pudo repasar la cinemática", exc_info=True)
+            self._offline_job = None
+
+    def _offline_read(self, job: dict) -> None:
+        import cv2
+
+        from .cutscene import MIN_CHARS, SCALE
+        from .speech import is_dialogue
+
+        t, jpg, fr = job["frames"][job["i"]]
+        job["i"] += 1
+        img = cv2.imdecode(jpg, cv2.IMREAD_COLOR)
+        if img is None:
+            return
+        frame = Frame(img, fr[0], fr[1], tuple(fr))
+        small = cv2.resize(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), None, fx=SCALE, fy=SCALE,
+                           interpolation=cv2.INTER_AREA)
+        for text, rect, st in self._ocr(frame):
+            k = normalize(text)
+            if len(k) >= MIN_CHARS and is_dialogue(k, st.lines if st is not None else 1):
+                job["found"].append((t, k, rect, st, small, tuple(fr)))
+
+    def _offline_finish(self, job: dict) -> None:
+        lines: list[dict] = []
+        for t, k, rect, st, small, fr in sorted(job["found"], key=lambda f: f[0]):
+            for ln in reversed(lines[-6:]):
+                same = (k.startswith(ln["key"]) or ln["key"].startswith(k)
+                        or SequenceMatcher(None, k, ln["key"]).ratio() >= 0.86)
+                if same and _rect_overlap(ln["rect"], rect) > 0.5 and t - ln["t_last"] <= 4.0:
+                    if len(k) > len(ln["key"]):   # la misma frase, más escrita
+                        ln.update(key=k, rect=rect, st=st, small=small, frame=fr, t_full=t)
+                    ln["t_last"] = t
+                    break
+            else:
+                lines.append({"key": k, "rect": rect, "st": st, "small": small, "frame": fr, "t": t, "t_full": t,
+                              "t_last": t})
+        missing = [ln["key"] for ln in lines if ln["key"] not in self._translations]
+        if missing:
+            self._translations.update(self.service.cached(missing))
+            missing = [k for k in missing if k not in self._translations]
+        if missing:
+            try:
+                self._translations.update(self.service.translate(missing))
+            except TranslationError as exc:
+                log.info("Repaso de la cinemática: no se pudo traducir (%s); se intentará más tarde", exc)
+                job.pop("i", None)
+                self.cutscenes.jobs.append(job)   # se vuelve a intentar más tarde
+                self._offline_job = None
+                return
+        done = []
+        for ln in lines:
+            tr = self._translations.get(ln["key"])
+            if not tr or tr == ln["key"]:
+                continue
+            item = TranslatedItem(ln["key"], ln["key"], tr, ln["rect"], ln["st"], role="dialogue")
+            done.append({"item": item, "small": ln["small"], "frame": ln["frame"], "t": ln["t"],
+                         "dur": max(0.0, ln["t_full"] - ln["t"])})
+        self.cutscenes.apply_offline(job, done)
+        self._offline_job = None
+
     def _cine_gray(self, frame: Frame) -> np.ndarray:
         import cv2
 
@@ -1363,15 +1520,20 @@ class TranslationPipeline:
             if not (abs(w - ow) <= 0.15 * max(w, ow) and abs(h - oh) <= 0.15 * max(h, oh)):
                 continue
             d = ((x - ox) ** 2 + (y - oy) ** 2) ** 0.5
-            if not 2 < d <= 10 * max(h / max(1, lines), oh / max(1, olines)) + 2:
-                continue  # en el mismo sitio, un texto distinto es otro texto; muy lejos, también
-            if _NUMBERS.findall(other) != digits:
+            if d > 10 * max(h / max(1, lines), oh / max(1, olines)) + 2:
+                continue  # muy lejos: otro texto
+            if _NUMBERS.findall(other) != digits or _markup(other) != _markup(key):
+                continue
+            # En el mismo sitio, solo si es casi igual (el OCR leyó alguna letra distinta: "demo" / "dem0") y no
+            # es una frase que se está escribiendo (una empieza por la otra: eso es texto nuevo que crece).
+            need = 0.8 if d > 2 else 0.86
+            if d <= 2 and (other.startswith(key) or key.startswith(other)):
                 continue
             m = SequenceMatcher(None, other, key)
-            if m.real_quick_ratio() < best_r or m.quick_ratio() < best_r:
+            if m.real_quick_ratio() < max(best_r, need) or m.quick_ratio() < max(best_r, need):
                 continue
             r = m.ratio()
-            if r >= best_r:
+            if r >= max(best_r, need):
                 best, best_r = other, r
         return best
 
@@ -1382,7 +1544,7 @@ class TranslationPipeline:
         from .tracker import TRACK_SCALE
 
         s = TRACK_SCALE
-        todo = [it for it in items if it.translation and it.style is not None][:12]
+        todo = [it for it in items if it.translation and it.style is not None][:40]
         self._templates = {}
         if not todo:
             return
@@ -1482,8 +1644,14 @@ class TranslationPipeline:
                 if any(im is None for im in st.inline_imgs):
                     st.inline_imgs = []
             cached = self._plates.get(it.key)
+            # Si la captura está viendo nuestras traducciones, un fondo sacado ahora llevaría la traducción
+            # anterior "fantasma": se sigue usando el de antes y no se sacan fondos nuevos encima de lo dibujado.
+            seen_self = time.monotonic() - self._overlay_in_capture < 3.0
+            if seen_self and cached is None and any(_rect_overlap(o.rect, region) > 0.2 for o in self._last_items
+                                                    if o.translation and o.translation != o.key):
+                continue
             if (cached is not None and all(abs(a - b) <= 3 for a, b in zip(cached[0], region))
-                    and _plate_still_valid(cached[1], cached[2], frame, cached[4])):
+                    and (seen_self or _plate_still_valid(cached[1], cached[2], frame, cached[4]))):
                 _, plate, prect, bz, alpha = cached
             else:
                 local = (region[0] - frame.left, region[1] - frame.top, region[2], region[3])

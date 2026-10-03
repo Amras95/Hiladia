@@ -435,6 +435,19 @@ class SettingsDialog(QDialog):
         self.max_items.setRange(1, 20)
         self.max_items.setValue(o.max_items)
         f.addRow("Máximo de textos en el panel:", self.max_items)
+        self.subs = QComboBox()
+        for value, label in (("off", "No"), ("right", "A la derecha"), ("left", "A la izquierda"),
+                             ("bottom", "Abajo")):
+            self.subs.addItem(label, value)
+        self.subs.setCurrentIndex(max(0, self.subs.findData(getattr(o, "subtitle_panel", "off"))))
+        self.subs.setToolTip("Para cinemáticas muy rápidas: las últimas frases traducidas se quedan un rato más, "
+                             "quietas a un lado de la pantalla, para poder leerlas con calma.")
+        f.addRow("Panel de subtítulos (cinemáticas rápidas):", self.subs)
+        self.subs_secs = QSpinBox()
+        self.subs_secs.setRange(3, 120)
+        self.subs_secs.setSuffix(" s")
+        self.subs_secs.setValue(int(getattr(o, "subtitle_seconds", 15)))
+        f.addRow("Cada frase se queda en el panel:", self.subs_secs)
         return w
 
     def _community_tab(self) -> QWidget:
@@ -657,6 +670,8 @@ class SettingsDialog(QDialog):
         o.show_in_streams = self.show_streams.isChecked()
         o.persist_seconds = self.persist.value()
         o.max_items = self.max_items.value()
+        o.subtitle_panel = self.subs.currentData() or "off"
+        o.subtitle_seconds = self.subs_secs.value()
         for key, edit in self.hotkey_edits.items():
             seq = edit.keySequence().toString(QKeySequence.PortableText)
             if seq:
