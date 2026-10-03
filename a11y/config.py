@@ -70,6 +70,7 @@ class TranslationConfig:
     ignore_numeric: bool = True      # ignora "HP 120/120", contadores, etc.
     ignore_dimmed: bool = True       # ignora texto atenuado (fondos detrás de menús, logotipos apagados)
     min_chars: int = 2
+    translate_scenery: bool = False  # traducir también carteles, fondos e imágenes del escenario (y texto en otros idiomas)
     remember_cutscenes: bool = True  # recordar las frases que pasan solas (cinemáticas) y ponerlas al instante
     low_priority: bool = True        # baja la prioridad del proceso para no robar CPU al juego
 

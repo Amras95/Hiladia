@@ -54,7 +54,13 @@ class RapidOcrEngine(OcrEngine):
             pts = np.asarray(box, dtype=np.float32)
             x0, y0 = pts.min(axis=0)
             x1, y1 = pts.max(axis=0)
-            lines.append(OcrLine(str(text), float(x0), float(y0), float(x1 - x0), float(y1 - y0), float(score)))
+            line = OcrLine(str(text), float(x0), float(y0), float(x1 - x0), float(y1 - y0), float(score))
+            if pts.shape == (4, 2):   # esquinas: arriba-izq, arriba-der, abajo-der, abajo-izq
+                (ax, ay), (bx, by) = pts[0], pts[1]
+                line.skew = float(np.degrees(np.arctan2(by - ay, max(1e-3, bx - ax))))
+                hl, hr = float(np.linalg.norm(pts[3] - pts[0])), float(np.linalg.norm(pts[2] - pts[1]))
+                line.persp = abs(hl - hr) / max(1.0, hl, hr)
+            lines.append(line)
         return lines
 
 

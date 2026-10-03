@@ -18,7 +18,8 @@ from ..capture import Frame, Grabber
 from ..config import TranslationConfig
 from ..ocr import CJK_LANGS, OcrEngine, filter_lines, group_lines, keep_paragraph, normalize
 from ..ocr.grouping import _is_label as is_label, strip_keycap
-from .langguess import already_in
+from .langguess import already_in, foreign_script, unknown_ratio
+from .speech import is_dialogue
 from ..translate import TranslationError, TranslationService
 
 log = logging.getLogger(__name__)
@@ -799,6 +800,7 @@ class TranslationPipeline:
         self._offline_job: dict | None = None     # cinemática que se está repasando
         self._offline_at = 0.0
         self._last_change_t = 0.0
+        self._dialog_boxes: list[tuple] = []        # dónde han salido frases de diálogo (el cuadro de diálogo)
         self._dense_until = 0.0                   # hasta cuándo se lee a resolución completa (mucho texto pequeño)
         self._style_memo: dict[str, tuple] = {}   # clave -> (firma, letra, fondo, alto) de la primera lectura
         self._overlay_in_capture = 0.0            # cuándo se vio por última vez nuestra traducción en la captura
@@ -845,6 +847,45 @@ class TranslationPipeline:
             if abs(len(tr) - len(text)) <= max(3, len(tr) // 5) and SequenceMatcher(None, tr, text).ratio() >= 0.85:
                 # casi igual a una traducción que hay en pantalla, y en español (no una frase del juego parecida)
                 return self.filter_own_output or already_in(text, self.cfg.target_lang, self.cfg.source_lang)
+        return False
+
+    def _is_scenery(self, text: str, par, rect, icon_box) -> bool:
+        """¿Es texto del escenario (un cartel, un rótulo pintado en el fondo, una imagen) y no de la interfaz?
+
+        Se suman pistas: letras de otra escritura (japonés en un juego en inglés), palabras que no son del idioma
+        del juego, caja torcida o en perspectiva, lectura muy dudosa del OCR. Lo que es claramente interfaz no
+        cuenta como escenario: las frases de diálogo, los botones con icono de tecla y lo que está en el cuadro de
+        diálogo o justo encima (la placa del nombre)."""
+        src = self.cfg.source_lang
+        if foreign_script(text, src):
+            return True
+        if is_dialogue(text, len(par.lines)) or icon_box is not None or "[" in text:
+            return False
+        if self._near_dialog(rect):
+            return False
+        score = 0.0
+        ratio = unknown_ratio(plain_text(text), src)
+        if ratio is not None and ratio >= 0.5:
+            score += 1.5
+        w, h = rect[2], max(1, rect[3] / max(1, len(par.lines)))
+        skew = max((abs(ln.skew) for ln in par.lines), default=0.0)
+        persp = max((ln.persp for ln in par.lines), default=0.0)
+        if w >= 4 * h and skew >= 2.5:
+            score += 1.0
+        if persp >= 0.12:
+            score += 1.0
+        if par.confidence < 0.6:
+            score += 0.5
+        return score >= 1.5
+
+    def _near_dialog(self, rect) -> bool:
+        """¿Está en el cuadro de diálogo (o justo encima, donde va el nombre de quien habla)?"""
+        x, y, w, h = rect
+        for bx, by, bw, bh in self._dialog_boxes:
+            if x + w < bx - 0.1 * bw or x > bx + bw * 1.1:
+                continue
+            if by - 3.0 * h <= y <= by + bh:
+                return True
         return False
 
     def _drop_own_output(self, detected: list) -> list:
@@ -1105,6 +1146,8 @@ class TranslationPipeline:
                     style.sample_text = sample_text.strip()
             if self.cfg.ignore_dimmed and style.contrast() < 2.5:
                 continue  # texto atenuado: suele ser el fondo detrás de un menú o un logotipo
+            if not getattr(self.cfg, "translate_scenery", False) and self._is_scenery(text, par, rect, icon_box):
+                continue  # cartel o rótulo del escenario (o texto en otro idioma): no se traduce
             out.append((text, rect, style))
         return out
 
@@ -1283,6 +1326,10 @@ class TranslationPipeline:
                     it.style.track_tpl = old
         if self.speech:
             self._annotate_speech(result.items, detected)
+        for it in result.items:   # se aprende dónde está el cuadro de diálogo (lo de ahí es interfaz, no escenario)
+            if it.role == "dialogue" or is_dialogue(it.key, it.style.lines if it.style else 1):
+                if not any(_rect_overlap(it.rect, b) > 0.8 for b in self._dialog_boxes):
+                    self._dialog_boxes = (self._dialog_boxes + [tuple(it.rect)])[-12:]
         if self.community is not None:
             self.community.note(it.key for it in result.items
                                 if it.translation and not it.live and not it.stuck and it.translation != it.key

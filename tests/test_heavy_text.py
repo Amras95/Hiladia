@@ -58,3 +58,29 @@ def test_subtitle_panel_keeps_the_last_lines():
     log.feed(StepResult(items=[TranslatedItem("x y", "x y", "x z", (0, 0, 10, 10), role="dialogue",
                                               provisional=True)]))                               # provisional no
     assert [ln.text for ln in log.lines] == ["frase 2", "frase 3", "frase 4"]
+
+
+def test_scenery_signs_are_not_translated_unless_asked():
+    from types import SimpleNamespace
+
+    from a11y.config import TranslationConfig
+    from a11y.layers.translation import TranslationPipeline
+    from a11y.ocr import OcrLine
+
+    p = TranslationPipeline.__new__(TranslationPipeline)
+    p.cfg = TranslationConfig(source_lang="en")
+    p._dialog_boxes = [(200, 830, 1400, 130)]
+
+    def par(text, conf=0.9, skew=0.0, persp=0.0, lines=1):
+        ln = OcrLine(text, 0, 0, 10, 10, conf)
+        ln.skew, ln.persp = skew, persp
+        return SimpleNamespace(lines=[ln] * lines, confidence=conf)
+
+    sign = (100, 100, 400, 40)
+    assert p._is_scenery("ゲーム DVD 買取", par("ゲーム DVD 買取"), sign, None)          # japonés en un juego en inglés
+    assert p._is_scenery("NEWALTTE", par("NEWALTTE", 0.7), sign, None)                   # lectura sin sentido
+    assert p._is_scenery("New ATM corner", par("New ATM corner", skew=4.0, persp=0.15), sign, None)  # en perspectiva
+    assert not p._is_scenery("Title Selection", par("Title Selection"), (1480, 650, 220, 30), None)  # menú
+    assert not p._is_scenery("Okabe", par("Okabe"), (200, 760, 150, 40), None)          # nombre encima del diálogo
+    assert not p._is_scenery("I can't hear anything from the phone.", par("x", lines=2), sign, None)  # diálogo
+    assert not p._is_scenery("Kurisu", par("Kurisu"), (1500, 1020, 80, 30), (1460, 1020, 30, 30))  # botón con tecla

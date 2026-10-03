@@ -230,6 +230,13 @@ todas al instante.
 **Panel de subtítulos** (*Ajustes → Apariencia*): las últimas frases traducidas se quedan un rato más, quietas a la
 derecha, a la izquierda o abajo, para leerlas con calma aunque el juego vaya muy rápido.
 
+### Carteles y textos del escenario
+
+Por defecto solo se traduce la **interfaz** del juego: diálogos, menús, botones. Los carteles pintados en el fondo,
+los rótulos en otro idioma (japonés en un juego que se traduce del inglés) o las palabras sueltas que no son del
+idioma del juego se dejan como están. Para traducirlos también: *Ajustes → Traducción → Traducir también carteles,
+fondos e imágenes del escenario*.
+
 ### Mucho texto en pantalla
 
 - **Texto pequeño (MMO, menús densos):** si hay mucho texto pequeño, durante un rato se lee a resolución completa.

@@ -24,6 +24,10 @@ class OcrLine:
     # Palabras de otro color dentro de la frase (pistas, términos clave): en el texto van entre {llaves};
     # aquí, el color (RGB) de cada tramo, en orden
     highlights: list = field(default_factory=list)
+    # Inclinación (grados) y perspectiva (0 = rectángulo perfecto) de la caja: el texto de la interfaz está siempre
+    # recto; el de los carteles del escenario suele estar torcido o en perspectiva
+    skew: float = 0.0
+    persp: float = 0.0
 
 
 class OcrEngine(ABC):

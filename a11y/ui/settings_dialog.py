@@ -218,6 +218,13 @@ class SettingsDialog(QDialog):
         self.live_typing = QCheckBox("Traducir en directo el texto que se va escribiendo (con el traductor local)")
         self.live_typing.setChecked(t.live_typing)
         f.addRow(self.live_typing)
+        self.scenery = QCheckBox("Traducir también carteles, fondos e imágenes del escenario (y textos en otros "
+                                 "idiomas)")
+        self.scenery.setToolTip("Si no está marcado, solo se traduce la interfaz del juego (diálogos, menús, "
+                                "botones): los carteles pintados en el fondo, los rótulos en japonés de un juego en "
+                                "inglés, etc. se dejan como están.")
+        self.scenery.setChecked(getattr(t, "translate_scenery", False))
+        f.addRow(self.scenery)
         self.cutscenes = QCheckBox("Recordar las cinemáticas: las frases que pasan solas se guardan y, la próxima "
                                    "vez, su traducción sale al instante")
         self.cutscenes.setToolTip("Si el texto cambia sin que pulses ninguna tecla ni botón, se guarda un recorte "
@@ -644,6 +651,7 @@ class SettingsDialog(QDialog):
         t.fast_first = self.fast_first.isChecked()
         t.live_typing = self.live_typing.isChecked()
         t.remember_cutscenes = self.cutscenes.isChecked()
+        t.translate_scenery = self.scenery.isChecked()
         t.pause_when_unfocused = self.pause_unfocused.isChecked()
         t.local_threads = self.local_threads.value()
         t.interval_ms = self.interval.value()

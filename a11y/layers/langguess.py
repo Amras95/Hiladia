@@ -41,3 +41,33 @@ def already_in(text: str, target: str, source: str = "en") -> bool:
         elif zs >= 2.5 and zs - zt >= 1.0:
             in_src += 1
     return in_tgt >= 0.6 * len(words) and in_src <= 0.15 * len(words)
+
+
+_CJK = re.compile(r"[぀-ヿ㐀-䶿一-鿿가-힯ｦ-ﾟ]")
+CJK_SOURCES = {"ja", "zh", "ko"}
+
+
+def foreign_script(text: str, source: str) -> bool:
+    """¿Tiene letras de otra escritura (japonés, chino, coreano) que el idioma del juego no usa?"""
+    src = (source or "en").split("-")[0].lower()
+    return src not in CJK_SOURCES and bool(_CJK.search(text))
+
+
+def unknown_ratio(text: str, source: str) -> float | None:
+    """Parte de las palabras (de 3 letras o más) que no son palabras corrientes del idioma del juego.
+    Alta en carteles en otro idioma, nombres propios y lecturas del OCR sin sentido ("NEWALTTE").
+    None si no hay palabras que mirar o no se puede saber."""
+    src = (source or "en").split("-")[0].lower()
+    if src == "auto":
+        src = "en"
+    words = [w.lower() for w in _WORD.findall(text) if len(w) >= 3]
+    if not words:
+        return None
+    unknown = 0
+    for w in words:
+        z = _zipf(w, src)
+        if z < 0:
+            return None
+        if z < 2.0:
+            unknown += 1
+    return unknown / len(words)
