@@ -196,6 +196,14 @@ la más parecida, con el mismo alto de letra y un espaciado que iguala el ancho.
 la primera vez y se guarda por juego. No se «fabrica» una fuente con letras recortadas de la pantalla, porque
 la traducción necesita letras que casi nunca salen en el original (á, ñ, ¿…) y quedaría a trozos.
 
+### Lo ya visto no se vuelve a traducir
+
+Cada frase traducida se guarda en tu PC (caché y memoria de frases de cada juego). Al volver a una pantalla:
+
+- si el juego escribe otra vez una frase que ya salió, su traducción guardada aparece al momento y avanza al
+  mismo ritmo que el texto del juego (sin traducción provisional ni peticiones al traductor);
+- si el OCR lee alguna letra distinta («Von Karrna»), se reconoce la frase ya vista.
+
 ### Traducciones de la comunidad
 
 Lo que traduce cada jugador puede compartirse automáticamente (la app lo pregunta la primera vez; *Ajustes →

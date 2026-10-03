@@ -109,6 +109,8 @@ class Narrator:
         for it in result.items:
             if it.role != "dialogue" or not it.translation or it.live or it.stuck:
                 continue  # (la traducción también marca que el texto ya terminó de escribirse)
+            if original and it.progress is not None:
+                continue  # el texto original aún se está escribiendo
             text = it.original if original else it.translation
             did = it.dialog_id or it.key
             seen.add(did)

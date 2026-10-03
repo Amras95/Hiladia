@@ -75,13 +75,21 @@ class _Entry:
 
     def visible_chars(self, now: float) -> int:
         text = self.item.translation or ""
+        cap = len(text)
+        progress = getattr(self.item, "progress", None)
+        if progress is not None:
+            # frase ya vista que el juego está volviendo a escribir: su traducción avanza al mismo ritmo
+            cap = min(len(text), max(1, int(round(len(text) * min(1.0, progress * 1.05)))))
+            nxt = text.find(" ", cap)
+            if 0 < cap < len(text) and text[cap - 1] != " " and nxt != -1:
+                cap = nxt  # sin cortar una palabra por la mitad
         if not SMOOTH[0]:
-            return len(text)
+            return cap
         rest = len(text) - self.reveal_from
         if rest <= 0:
-            return len(text)
+            return cap
         speed = max(REVEAL_CPS, rest / REVEAL_MAX)
-        return min(len(text), self.reveal_from + int((now - self.reveal_start) * speed))
+        return min(cap, self.reveal_from + int((now - self.reveal_start) * speed))
 
 
 class OverlayBase(QWidget):

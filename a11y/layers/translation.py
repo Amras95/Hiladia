@@ -67,6 +67,7 @@ class TranslatedItem:
     talking: bool | None = None  # ¿se veía a alguien mover la boca mientras se escribía? None = no se sabe
     dialog_id: str = ""       # la misma frase mientras se escribe tiene el mismo id (para leerla una vez)
     started: float = 0.0      # cuándo empezó a escribirse
+    progress: float | None = None  # texto a medio escribir de una frase ya vista: parte escrita (0..1)
 
 
 _TITLE_TOKEN = re.compile(r"[^\W_]+")
@@ -260,6 +261,8 @@ class TranslationPipeline:
         self.game_title: GameTitle | None = None  # el logotipo/título del juego no se traduce
         self.speech = False                      # anotar diálogos, personaje y bocas (lectura en voz alta)
         self.community = None                    # CommunityUploader: comparte lo traducido (si el jugador quiere)
+        self._memory = None                      # LineMemory: frases de este juego vistas otras veces
+        self._recalled: dict[str, tuple[str, float]] = {}  # trozo a medio escribir -> (traducción, progreso)
         self._mouths = None
         self._roots = None
         self._plates: dict[str, tuple] = {}      # clave -> (rect, plate, plate_rect, busy)
@@ -342,7 +345,53 @@ class TranslationPipeline:
         if not stable:
             return []
         self._observed.update(stable)
+        memory = self.memory()
+        if memory is not None:
+            for k in stable:
+                memory.add(k)
         return self.glossary.observe(stable)
+
+    def memory(self):
+        """Frases de este juego ya vistas (de esta y de otras partidas)."""
+        if self._memory is None and self.glossary is not None and hasattr(self.glossary, "glossary"):
+            from .memory import LineMemory
+
+            try:
+                self._memory = LineMemory(self.glossary.glossary.lines(self.glossary.game))
+            except Exception:
+                log.debug("No se pudo cargar la memoria de frases", exc_info=True)
+                self._memory = LineMemory()
+        return self._memory
+
+    def _recall(self, keys: list[str]) -> None:
+        """Lo que ya se tradujo otras veces se pone al momento, sin traducir en directo:
+        frases casi iguales (el OCR cambió una letra) y frases ya vistas que se están volviendo a escribir."""
+        memory = self.memory()
+        self._recalled = {}
+        if memory is None or not len(memory):
+            return
+        want: dict[str, tuple[str, float | None]] = {}
+        for k in dict.fromkeys(keys):
+            if k in self._translations:
+                continue
+            twin = memory.similar(k)
+            if twin is not None:
+                want[k] = (twin, None)
+                continue
+            done = memory.complete(k)
+            if done is not None:
+                want[k] = done
+        if not want:
+            return
+        found = self.service.cached(list({full for full, _ in want.values()}))
+        for k, (full, progress) in want.items():
+            tr = found.get(full)
+            if tr is None:
+                continue
+            if progress is None:
+                self._translations[k] = tr       # la misma frase con otra lectura del OCR
+            else:
+                self._recalled[k] = (tr, progress)  # se está escribiendo: su traducción completa, poco a poco
 
     def _apply_mask(self, frame: Frame) -> None:
         if self.mask_provider is None:
@@ -480,10 +529,11 @@ class TranslationPipeline:
         unknown = [k for k in keys if k not in self._translations]
         if unknown:
             self._translations.update(self.service.cached(unknown))
+        self._recall(keys)
         now = time.monotonic()
         to_translate = []
         for k in dict.fromkeys(keys):
-            if k in self._translations:
+            if k in self._translations or k in self._recalled:
                 continue
             similar = self._similar_translation(k)
             if similar is not None:  # el OCR leyó casi lo mismo ("Contlnue"): misma traducción, sin esperar
@@ -518,18 +568,26 @@ class TranslationPipeline:
         if self.service.using_fallback:
             result.notice = (f"{self.service.translator.label.split(' (')[0]} ha limitado las peticiones: "
                              "usando el traductor local unos minutos")
-        live = self._live_translations(keys, now) if self.cfg.live_typing else {}
-        result.items = [TranslatedItem(k, k, self._translations.get(k) or live.get(k), rect, style,
-                                       live=k not in self._translations and k in live,
-                                       stuck=k not in self._translations and self._cooldown.get(k, 0) > now)
-                        for k, (_, rect, style) in zip(keys, detected)]
+        fresh = [k for k in keys if k not in self._recalled]
+        live = self._live_translations(fresh, now) if self.cfg.live_typing else {}
+        items = []
+        for k, (_, rect, style) in zip(keys, detected):
+            if k in self._recalled and k not in self._translations:
+                tr, progress = self._recalled[k]
+                items.append(TranslatedItem(k, k, tr, rect, style, progress=progress))
+                continue
+            items.append(TranslatedItem(k, k, self._translations.get(k) or live.get(k), rect, style,
+                                        live=k not in self._translations and k in live,
+                                        stuck=k not in self._translations and self._cooldown.get(k, 0) > now))
+        result.items = items
         if self.make_plates:
             self._attach_plates(result.items, frame)
         if self.speech:
             self._annotate_speech(result.items, detected)
         if self.community is not None:
             self.community.note(it.key for it in result.items
-                                if it.translation and not it.live and not it.stuck and it.translation != it.key)
+                                if it.translation and not it.live and not it.stuck and it.translation != it.key
+                                and it.progress is None)
         self._last_items = result.items
         return result
 
@@ -666,7 +724,8 @@ if Signal is not None:
                     # Texto nuevo esperando a confirmarse: se vuelve a leer enseguida en vez de esperar
                     # el intervalo completo (la traducción aparece antes)
                     hurry = (res is not None and not res.error and not res.paused
-                             and any((it.translation is None and not it.stuck) or it.live for it in res.items))
+                             and any((it.translation is None and not it.stuck) or it.live or it.progress is not None
+                                     for it in res.items))
                     remaining = (150 if hurry else self.interval_ms) - elapsed
                     while remaining > 0 and not self._stop:
                         self.msleep(int(min(50, remaining)))
