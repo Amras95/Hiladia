@@ -235,6 +235,16 @@ def list_windows() -> list[WindowInfo]:
     return result
 
 
+def extended_frame_bounds(hwnd: int) -> tuple[int, int, int, int] | None:
+    """Rectángulo visible de la ventana (sin los bordes invisibles de redimensionado): lo que captura WGC."""
+    if not IS_WINDOWS or not hwnd or dwmapi is None:
+        return None
+    r = RECT()
+    if dwmapi.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(r), ctypes.sizeof(r)) != 0:  # DWMWA_EXTENDED_FRAME_BOUNDS
+        return None
+    return r.left, r.top, r.right - r.left, r.bottom - r.top
+
+
 def window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
     """Rectángulo de la ventana en píxeles físicos (incluye bordes)."""
     if not IS_WINDOWS or not hwnd:

@@ -94,6 +94,7 @@ class StepResult:
     requests: int = 0  # peticiones al traductor en esta sesión
     improving: int = 0  # textos esperando la traducción buena (dos velocidades)
     paused: bool = False  # el juego no está en primer plano
+    capture_method: str = ""  # cómo se leyó el juego: "wgc", "screen", "printwindow"
 
 
 # Números sueltos ("3 keys") cambian el sentido; un dígito dentro de una palabra ("Ga1lery") es ruido del OCR
@@ -261,6 +262,7 @@ class TranslationPipeline:
                               requests=self.service.stats.requests, improving=self.service.pending_upgrades)
 
         result = StepResult(source_rect=frame.source_rect, changed=changed,
+                            capture_method=getattr(self.grabber, "using", ""),
                             frame_rect=(frame.left, frame.top, frame.image.shape[1], frame.image.shape[0]))
         if changed:
             t0 = time.perf_counter()

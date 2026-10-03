@@ -88,4 +88,4 @@ def test_config_migration_speeds_up_old_configs(tmp_path, monkeypatch):
 
     (tmp_path / "config.json").write_text(json.dumps({"translation": {"max_ocr_side": 1920}}), encoding="utf-8")
     cfg = AppConfig.load()
-    assert cfg.translation.max_ocr_side == 1280 and cfg.config_version == 2
+    assert cfg.translation.max_ocr_side == 1280 and cfg.config_version == 3

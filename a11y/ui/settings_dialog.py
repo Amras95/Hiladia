@@ -319,11 +319,13 @@ class SettingsDialog(QDialog):
         self.match_style = QCheckBox("«Encima del texto»: copiar el color y el tamaño del texto del juego")
         self.match_style.setChecked(o.match_game_style)
         f.addRow(self.match_style)
-        self.hide_capture = QCheckBox("Ocultar el panel en capturas de pantalla y streams")
-        self.hide_capture.setToolTip("El modo «encima del texto» siempre se oculta de las capturas: si no, "
-                                     "la app leería su propia traducción en vez del texto del juego.")
-        self.hide_capture.setChecked(o.hide_from_capture)
-        f.addRow(self.hide_capture)
+        self.show_streams = QCheckBox("Mostrar las traducciones en streams, grabaciones y capturas "
+                                      "(Discord, OBS…)")
+        self.show_streams.setToolTip("Funciona en los dos modos si eliges la VENTANA del juego: la app la lee "
+                                     "directamente con Windows Graphics Capture, sin ver su propio overlay.\n"
+                                     "Si capturas la pantalla entera, solo funciona en modo panel.")
+        self.show_streams.setChecked(o.show_in_streams)
+        f.addRow(self.show_streams)
         self.show_original = QCheckBox("Mostrar también el texto original (en el panel)")
         self.show_original.setChecked(o.show_original)
         f.addRow(self.show_original)
@@ -406,7 +408,7 @@ class SettingsDialog(QDialog):
         o.bg_opacity = self.opacity.value() / 100.0
         o.show_original = self.show_original.isChecked()
         o.match_game_style = self.match_style.isChecked()
-        o.hide_from_capture = self.hide_capture.isChecked()
+        o.show_in_streams = self.show_streams.isChecked()
         o.persist_seconds = self.persist.value()
         o.max_items = self.max_items.value()
         for key, edit in self.hotkey_edits.items():

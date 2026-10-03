@@ -8,3 +8,4 @@ Pillow>=10.0
 wordfreq>=3.0
 ctranslate2>=4.0
 sentencepiece>=0.2
+windows-capture>=2.0; sys_platform == "win32"

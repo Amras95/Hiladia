@@ -43,6 +43,7 @@ class OverlayBase(QWidget):
         self.excluded: bool | None = None
         self.entries: dict[str, _Entry] = {}
         self.target_hwnd = 0          # ventana del juego (para quitarle el "siempre encima")
+        self.capture_visible = False  # True: se ve en Discord/OBS/capturas
         self._demoted_target = False
         self._test_until = 0.0
         self.setAttribute(Qt.WA_TranslucentBackground)
@@ -79,7 +80,15 @@ class OverlayBase(QWidget):
             self.capture_excluded.emit(ok)
 
     def allow_capture(self) -> bool:
-        return False
+        """Visible en streams/grabaciones solo si la app no va a leer su propia traducción
+        (lo decide la ventana principal según cómo se captura el juego)."""
+        return self.capture_visible
+
+    def set_capture_visible(self, on: bool) -> None:
+        if on != self.capture_visible:
+            self.capture_visible = on
+            if self.isVisible():
+                self._apply_native()
 
     def keep_on_top(self) -> None:
         """Muchos juegos en ventana sin bordes se marcan "siempre encima" y lo reafirman al recibir
@@ -199,11 +208,6 @@ class PanelOverlay(OverlayBase):
     def apply_style(self, cfg: OverlayConfig) -> None:
         self.persist = cfg.persist_seconds
         super().apply_style(cfg)
-        if self.isVisible():
-            self._apply_native()  # por si cambió "ocultar en capturas"
-
-    def allow_capture(self) -> bool:
-        return not self.cfg.hide_from_capture
 
     def set_edit_mode(self, on: bool) -> None:
         if on == self.edit_mode:

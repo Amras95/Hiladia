@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QFrame, QGridLayout, QHB
 
 from .. import APP_NAME, APP_TAGLINE, VERSION
 from ..capture import REGION_PRESETS, CaptureSource, Grabber, resolve_source, source_rect
+from ..capture.wgc import available as wgc_available
 from ..config import AppConfig, app_data_dir
 from ..fan import FanIndex, FanStore
 from ..glossary import Glossary, GlossaryView, game_id_for
@@ -83,6 +84,7 @@ class MainWindow(QMainWindow):
         self._own_hwnds: list[int] = []  # ventanas propias visibles, para no leerlas con el OCR
         self._lookup_thread = None
         self._lookup_tried: set[str] = set()
+        self._capture_mode = "screen"
         self._own_timer = QTimer(self, interval=500, timeout=self._refresh_own_windows)
         self._own_timer.start()
         self._fs_checks = 0
@@ -402,6 +404,7 @@ class MainWindow(QMainWindow):
         self._ensure_overlay()
         source = copy.deepcopy(self.source)
         scfg = copy.deepcopy(self.cfg.source)
+        scfg.capture_method = self._plan_stream_visibility(scfg.capture_method)
         tcfg = copy.deepcopy(self.cfg.translation)
         gcfg = copy.deepcopy(self.cfg.glossary)
         cache, glossary = self.cache, self.glossary
@@ -444,7 +447,9 @@ class MainWindow(QMainWindow):
             return TranslationPipeline(grabber, ocr, service, tcfg)
 
         self.worker = PipelineWorker(build, tcfg.interval_ms)
-        self.worker.filter_own_output = self.overlay is not None and self.overlay.excluded is False
+        # Solo hace falta filtrar el propio texto si el OCR puede verlo (overlay visible y captura de pantalla)
+        self.worker.filter_own_output = (self.overlay is not None and self._capture_mode != "wgc"
+                                         and (self.overlay.excluded is False or self.overlay.capture_visible))
         self.worker.mask_provider = lambda: win32.visible_parts(list(self._own_hwnds))
         if self.cfg.translation.pause_when_unfocused and source.kind == "window":
             game_hwnd = source.hwnd
@@ -494,6 +499,16 @@ class MainWindow(QMainWindow):
         if res.paused:
             self._set_status(res.status)
             return
+        if (res.capture_method and res.capture_method != "wgc" and self._capture_mode == "wgc"
+                and self.overlay is not None and self.overlay.capture_visible):
+            # WGC no funcionó con este juego: se vuelve a ocultar el overlay para no leerlo
+            self._capture_mode = res.capture_method
+            if isinstance(self.overlay, InplaceOverlay):
+                self.overlay.set_capture_visible(False)
+            elif self.worker is not None:
+                self.worker.filter_own_output = True
+            self.statusBar().showMessage("Este juego no permite la captura de ventana (Windows Graphics Capture): "
+                                         "las traducciones dejan de verse en el stream.", 12000)
         if res.error or res.status:
             self._set_status(res.error or res.status)
             return
@@ -622,9 +637,32 @@ class MainWindow(QMainWindow):
         if not self.overlay_hidden:
             self.overlay.show()
 
+    def _plan_stream_visibility(self, method: str) -> str:
+        """Decide cómo leer el juego y si el overlay puede verse en Discord/OBS sin que la app lo lea."""
+        self._capture_mode = method
+        visible = False
+        note = ""
+        if self.cfg.overlay.show_in_streams:
+            if self.source.kind == "window" and wgc_available():
+                method, visible = "wgc", True  # lee solo la ventana del juego: el overlay no le estorba
+                self._capture_mode = "wgc"
+            elif self.cfg.overlay.mode == "panel":
+                visible = True  # el panel se ve; la app filtra su propio texto
+            elif self.source.kind != "window":
+                note = ("Para que las traducciones se vean en el stream en modo «Encima del texto», elige la "
+                        "VENTANA del juego en vez de la pantalla entera.")
+            else:
+                note = ("Para que se vean en el stream falta el componente «windows-capture» "
+                        "(vuelve a ejecutar install.bat).")
+        if self.overlay is not None:
+            self.overlay.set_capture_visible(visible)
+        if note:
+            self.statusBar().showMessage(note, 12000)
+        return method
+
     def _on_capture_excluded(self, ok: bool) -> None:
         if self.worker is not None:
-            self.worker.filter_own_output = not ok
+            self.worker.filter_own_output = not ok and self._capture_mode != "wgc"
         if not ok and self.overlay is not None and not self.overlay.allow_capture():
             self.statusBar().showMessage("Aviso: este Windows no permite ocultar el overlay de la captura; "
                                          "se filtrará su texto para no traducirlo dos veces.", 10000)

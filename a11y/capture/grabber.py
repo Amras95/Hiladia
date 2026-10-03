@@ -51,11 +51,48 @@ class Grabber:
         self.region = region
         self._sct = None  # instancia de mss, creada en el hilo que captura
         self._printwindow_failed = False
+        self._wgc = None
+        self._wgc_failed = False
+        self.using = method  # método que se está usando de verdad (puede caer a "screen")
 
     def close(self) -> None:
         if self._sct is not None:
             self._sct.close()
             self._sct = None
+        if self._wgc is not None:
+            self._wgc.stop()
+            self._wgc = None
+
+    def _grab_wgc(self, rect: Rect, region: list[float] | None) -> Frame | None:
+        """Contenido de la ventana del juego (sin el overlay ni ventanas encima)."""
+        from . import wgc
+
+        if self._wgc is None:
+            self._wgc = wgc.WgcWindowSource(self.source.hwnd)
+            try:
+                self._wgc.start()
+            except Exception as exc:
+                log.warning("Windows Graphics Capture no disponible (%s); se usa captura de pantalla", exc)
+                self._wgc_failed = True
+                return None
+        img = self._wgc.latest(wait_s=1.5)
+        if img is None:
+            if self._wgc.closed or self._wgc.failed:
+                self._wgc_failed = True
+            return None
+        fh, fw = img.shape[:2]
+        off = wgc.client_offset(self.source.hwnd, fw, fh)
+        if off is None:
+            return None
+        ox, oy, ow, oh = off
+        client = img[oy:oy + oh, ox:ox + ow]
+        sx, sy, sw, sh = rect
+        if client.shape[1] != sw or client.shape[0] != sh:  # escalado distinto: se ajusta a píxeles de pantalla
+            import cv2
+
+            client = cv2.resize(client, (sw, sh), interpolation=cv2.INTER_LINEAR)
+        x, y, w, h = apply_region((0, 0, sw, sh), region)
+        return Frame(np.ascontiguousarray(client[y:y + h, x:x + w]), sx + x, sy + y, rect)
 
     def _current_rect(self) -> Rect | None:
         if self.source.kind == "monitor":
@@ -73,6 +110,15 @@ class Grabber:
         if rect is None:
             return None
         region = self.region if use_region else None
+
+        if self.method == "wgc" and self.source.kind == "window" and IS_WINDOWS and not self._wgc_failed:
+            frame = self._grab_wgc(rect, region)
+            if frame is not None:
+                self.using = "wgc"
+                return frame
+            if not self._wgc_failed:
+                return None  # aún sin fotograma (el juego no ha dibujado nada nuevo)
+        self.using = "screen"
 
         if (self.method == "printwindow" and self.source.kind == "window" and IS_WINDOWS
                 and not self._printwindow_failed):

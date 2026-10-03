@@ -100,7 +100,8 @@ class OverlayConfig:
     max_items: int = 6
     panel_geometry: list[int] | None = None  # [x, y, w, h] lógicos
     match_game_style: bool = True    # "encima del texto": copiar colores y tamaño del texto del juego
-    hide_from_capture: bool = True   # ocultar el panel en capturas/streams (el modo "encima" siempre se oculta)
+    hide_from_capture: bool = True   # (obsoleto, sustituido por show_in_streams)
+    show_in_streams: bool = False    # que las traducciones se vean en Discord, OBS, grabaciones y capturas
 
 
 @dataclass
@@ -129,7 +130,7 @@ class AppConfig:
     fan: FanConfig = field(default_factory=FanConfig)
     hotkeys: HotkeyConfig = field(default_factory=HotkeyConfig)
     ui: UiConfig = field(default_factory=UiConfig)
-    config_version: int = 2
+    config_version: int = 3
 
     # ------------------------------------------------------------------ io
     @staticmethod
@@ -148,7 +149,9 @@ class AppConfig:
                 # v1 usaba 1920 px para el OCR (más lento sin ganar precisión en juegos)
                 if cfg.translation.max_ocr_side == 1920:
                     cfg.translation.max_ocr_side = 1280
-                cfg.config_version = 2
+            if int(data.get("config_version", 1)) < 3 and not cfg.overlay.hide_from_capture:
+                cfg.overlay.show_in_streams = True  # equivalente a la antigua opción del panel
+            cfg.config_version = 3
             return cfg
         except Exception:  # config corrupta: se guarda copia y se parte de cero
             log.exception("No se pudo leer %s; se usan valores por defecto", p)

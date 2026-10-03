@@ -139,6 +139,19 @@ manda sobre él.
 - **Formato:** está documentado en `a11y/fan/pack.py`. Se puede exportar sin el texto original (solo una huella de
   cada línea) para no publicar frases del juego.
 
+### Que se vea en Discord, OBS o grabaciones
+
+Activa *Ajustes → Apariencia → «Mostrar las traducciones en streams, grabaciones y capturas»*.
+
+- **Elige la ventana del juego**, no la pantalla entera. Así la app lee directamente el contenido de esa ventana
+  con *Windows Graphics Capture* (la misma API que usan Discord y OBS), sin ver su propio overlay, y las
+  traducciones pueden mostrarse a los espectadores en los dos modos.
+- En Discord, comparte la **pantalla completa**: si compartes solo la aplicación del juego, Discord tampoco ve
+  las ventanas que hay encima. En OBS, usa *Captura de pantalla* (*Display Capture*); *Captura de juego* solo ve
+  el juego.
+- Si capturas la pantalla entera con la app, solo funciona el modo panel (la app filtra su propio texto).
+- Si un juego no admite la captura de ventana, la app vuelve a ocultar las traducciones del stream y lo avisa.
+
 ### Consejos
 
 - Juega en **ventana sin bordes** (*borderless*). En pantalla completa exclusiva, Windows no deja dibujar nada encima.

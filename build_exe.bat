@@ -32,6 +32,7 @@ python -m PyInstaller --noconfirm --clean --windowed ^
     --collect-data wordfreq ^
     --collect-all ctranslate2 ^
     --collect-all sentencepiece ^
+    --collect-all windows_capture ^
     --add-data "a11y\translate\argos_index.json;a11y\translate" ^
     --collect-all winocr ^
     --collect-submodules winrt ^
