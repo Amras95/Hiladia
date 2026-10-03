@@ -72,12 +72,23 @@ class WgcWindowSource:
             time.sleep(0.02)
 
     def stop(self) -> None:
-        if self._control is not None:
+        """Para la captura sin quedarse colgado: con la ventana del juego ya cerrada, la librería puede
+        tardar o no volver nunca, así que se le da un segundo y se sigue."""
+        control, self._control = self._control, None
+        if control is None:
+            return
+
+        def _stop():
             try:
-                self._control.stop()
+                control.stop()
             except Exception:
                 log.debug("Error al parar WGC", exc_info=True)
-            self._control = None
+
+        t = threading.Thread(target=_stop, name="wgc-stop", daemon=True)
+        t.start()
+        t.join(1.0)
+        if t.is_alive():
+            log.info("WGC no terminó a tiempo al parar (¿se cerró el juego?); se continúa igualmente")
 
 
 def client_offset(hwnd: int, frame_w: int, frame_h: int) -> tuple[int, int, int, int] | None:

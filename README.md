@@ -187,6 +187,20 @@ la más parecida, con el mismo alto de letra y un espaciado que iguala el ancho.
 la primera vez y se guarda por juego. No se «fabrica» una fuente con letras recortadas de la pantalla, porque
 la traducción necesita letras que casi nunca salen en el original (á, ñ, ¿…) y quedaría a trozos.
 
+### Leer en voz alta (opcional)
+
+*Ajustes → Lectura en voz alta* (o **Ctrl+Alt+V**) lee los **diálogos** traducidos con las voces de Windows; los
+menús y botones no se leen.
+
+- Cada frase se lee una vez, cuando su traducción ya no cambia; si pasas a la siguiente, se corta la anterior.
+- **Voz según quién habla**: el nombre del personaje (la placa encima del cuadro de diálogo) dice si es chica o
+  chico. El género se averigua solo —Wikidata y el wiki del juego en Fandom— y se puede cambiar en
+  *Voces de los personajes…*.
+- **Voz neutra** si no se ve a nadie mover la boca mientras se escribe la frase (narración, pensamientos) o si no
+  se sabe quién habla.
+- Voces: en *Configuración de Windows → Hora e idioma → Voz* se pueden añadir más (para español de España,
+  Helena y Laura son femeninas y Pablo masculina).
+
 ### Que se vea en Discord, OBS o grabaciones
 
 Activa *Ajustes → Apariencia → «Mostrar las traducciones en streams, grabaciones y capturas»*.

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import os
 import logging
 import time
 from pathlib import Path
@@ -89,6 +90,11 @@ class MainWindow(QMainWindow):
         self._warnings: dict[str, str] = {}
         self.tracker = None
         self.font_matcher = None
+        self.narrator = None
+        self.speakers = None
+        self._retiring: list = []   # hilos que se están cerrando solos tras «Detener»
+        self._game_timer = QTimer(self, interval=1000, timeout=self._watch_game)
+        self._game_timer.start()
         self._own_timer = QTimer(self, interval=500, timeout=self._refresh_own_windows)
         self._own_timer.start()
         self._fs_checks = 0
@@ -419,6 +425,7 @@ class MainWindow(QMainWindow):
         titles = [self.game_title(), info.get("label", ""), info.get("query", "")]
         ocfg = self.cfg.overlay
         make_plates = ocfg.mode == "inplace" and ocfg.match_game_style and ocfg.natural_background
+        speech = True  # anotar diálogos y personajes (barato); la lectura solo si está activada
 
         def build(progress) -> TranslationPipeline:
             grabber = Grabber(source, scfg.capture_method, scfg.region)
@@ -469,6 +476,7 @@ class MainWindow(QMainWindow):
             progress("Traduciendo")
             pipeline = TranslationPipeline(grabber, ocr, service, tcfg)
             pipeline.make_plates = make_plates
+            pipeline.speech = speech
             pipeline.game_title = title
             if live_note:
                 pipeline.live_note = ("Traducción en directo no disponible: " + live_note +
@@ -486,6 +494,7 @@ class MainWindow(QMainWindow):
         self.worker.result.connect(self._on_result)
         self._start_tracker(source, scfg.capture_method)
         self._start_font_matcher()
+        self._start_narrator()
         self.worker.status.connect(self._set_status)
         self.worker.failed.connect(self._on_failed)
         self.worker.finished.connect(self._on_worker_finished)
@@ -508,24 +517,51 @@ class MainWindow(QMainWindow):
             self.set_warning("translator", "")
         return not name
 
-    def stop(self) -> None:
-        for key in ("capture", "live", "translator"):
+    def stop(self, status: str = "Detenido") -> None:
+        """Detiene la traducción AL MOMENTO: los hilos se avisan y terminan solos en segundo plano.
+
+        Antes se esperaba a que acabaran (hasta 5 s por hilo) y, si el juego se había cerrado, la captura podía
+        tardar mucho en soltarse: la ventana no respondía y no dejaba detener ni cerrar la app.
+        """
+        for key in ("capture", "live", "translator", "voice"):
             self.set_warning(key, "")
+        threads = []
         if self.tracker is not None:
             self.tracker.stop()
-            self.tracker.wait(2000)
+            threads.append(self.tracker)
             self.tracker = None
         if self.font_matcher is not None:
-            self.font_matcher.close()
+            threads.append(self.font_matcher.close())
             self.font_matcher = None
+        if self.narrator is not None:
+            self.narrator.stop()
         w, self.worker = self.worker, None
         if w is not None:
             w.stop()
-            w.wait(5000)
+            threads.append(w)
+        for t in threads:
+            if t is None or t.isFinished():
+                continue
+            for sig in ("result", "status", "failed", "moved", "gone", "seen"):
+                try:
+                    getattr(t, sig).disconnect()  # que no llegue nada tarde al overlay
+                except (AttributeError, RuntimeError, TypeError):
+                    pass
+            self._retiring.append(t)
+            t.finished.connect(self._reap_threads)
         if self.overlay:
             self.overlay.clear()
         self._set_running_ui(False)
-        self._set_status("Detenido")
+        self._set_status(status)
+
+    def _reap_threads(self) -> None:
+        self._retiring = [t for t in self._retiring if not t.isFinished()]
+
+    def _watch_game(self) -> None:
+        """Si se cierra el juego, se detiene la traducción sola (en vez de quedarse esperando su ventana)."""
+        if (self.worker is not None and self.source is not None and self.source.kind == "window"
+                and IS_WINDOWS and not win32.is_window(self.source.hwnd)):
+            self.stop("El juego se ha cerrado: traducción detenida")
 
     def _restart_if_running(self) -> None:
         if self.worker is not None:
@@ -544,6 +580,9 @@ class MainWindow(QMainWindow):
         self._set_status("Error al iniciar")
 
     def _on_result(self, res: StepResult) -> None:
+        if self.narrator is not None and self.cfg.voice.enabled:
+            self.narrator.feed(res)
+            self.set_warning("voice", self.narrator.error)
         if getattr(self, "font_matcher", None) is not None:
             for it in res.items:
                 st = it.style
@@ -626,6 +665,28 @@ class MainWindow(QMainWindow):
                              "En las opciones de vídeo del juego elige «Ventana sin bordes» (Borderless) o «Ventana»."
                              if exclusive else "")
 
+    def _start_narrator(self) -> None:
+        """Lectura en voz alta de los diálogos (se crea siempre; solo habla si está activada)."""
+        from ..voice import Narrator, SpeakerBook
+
+        if self.speakers is None:
+            self.speakers = SpeakerBook(app_data_dir() / "voices.json")
+        info = self.glossary.web_info(self.cfg.glossary.game) or {}
+        wikis = list(info.get("wikis") or [])
+        if self.narrator is not None:
+            self.narrator.close()
+        self.narrator = Narrator(self.cfg.voice, self.speakers, self.cfg.glossary.game,
+                                 self.cfg.translation.target_lang, wikis)
+
+    def toggle_voice(self) -> None:
+        self.cfg.voice.enabled = not self.cfg.voice.enabled
+        self.cfg.save()
+        if not self.cfg.voice.enabled and self.narrator is not None:
+            self.narrator.stop()
+            self.set_warning("voice", "")
+        self.statusBar().showMessage("Lectura en voz alta activada" if self.cfg.voice.enabled
+                                     else "Lectura en voz alta desactivada", 4000)
+
     def _start_font_matcher(self) -> None:
         """Imitar la letra del juego: busca la fuente instalada más parecida a cada estilo de texto."""
         if self.font_matcher is not None:
@@ -674,6 +735,8 @@ class MainWindow(QMainWindow):
                 and self.source.kind == "window" and self.cfg.translation.pause_when_unfocused
                 and not win32.is_game_foreground(self.source.hwnd)):
             self.overlay.clear()  # al cambiar de ventana se ocultan las traducciones al instante
+            if self.narrator is not None:
+                self.narrator.stop()
             return
         if self.overlay is not None and self.overlay.isVisible():
             self.overlay.keep_on_top()
@@ -882,6 +945,15 @@ class MainWindow(QMainWindow):
         def done(info) -> None:
             n = self.glossary.add_web_terms(game, info.terms, {"query": info.query, "qid": info.qid,
                                                               "label": info.label, "wikis": info.fandom_wikis})
+            people = {t.term: t.gender for t in info.terms if getattr(t, "gender", "")}
+            if people:
+                from ..voice import SpeakerBook
+
+                if self.speakers is None:
+                    self.speakers = SpeakerBook(app_data_dir() / "voices.json")
+                self.speakers.add_known(game, people, "wikidata")
+            if self.narrator is not None and info.fandom_wikis:
+                self.narrator.wikis = list(info.fandom_wikis)
             name = info.label or info.query
             self.statusBar().showMessage(f"Ariadna Guide conoce ya {n} nombres de «{name}» (personajes, lugares "
                                          "y conceptos): no se traducirán.", 12000)
@@ -949,6 +1021,8 @@ class MainWindow(QMainWindow):
             self.toggle_original()
         elif action == "save_snapshot":
             self.save_snapshot()
+        elif action == "toggle_voice":
+            self.toggle_voice()
 
     # ============================================================ settings
     def _on_quick_setting(self) -> None:
@@ -974,6 +1048,12 @@ class MainWindow(QMainWindow):
         self.apply_theme()
         if self.overlay:
             self.overlay.apply_style(self.cfg.overlay)
+        if self.narrator is not None:
+            self.narrator.cfg = self.cfg.voice
+            self.narrator._voices = None  # por si se han instalado voces nuevas
+            if not self.cfg.voice.enabled:
+                self.narrator.stop()
+                self.set_warning("voice", "")
         if old.hotkeys != self.cfg.hotkeys:
             self._register_hotkeys()
         self.cfg.glossary.game = old.glossary.game
@@ -1012,14 +1092,26 @@ class MainWindow(QMainWindow):
         self._shut = True
         if self.worker is not None:
             self.stop()
+        if self.narrator is not None:
+            self.narrator.close()
         self.hotkeys.stop()
         self._fg_watcher.close()
         if self.overlay:
             self.overlay.close()
         self.tray.hide()
         self.cfg.save()
+        # Se espera un poco a los hilos; si alguno sigue atascado (captura de un juego cerrado, una
+        # petición de red lenta…), se sale igualmente en vez de dejar la app colgada.
+        deadline = time.monotonic() + 2.5
+        for t in list(self._retiring):
+            t.wait(max(0, int((deadline - time.monotonic()) * 1000)))
+        stuck = [t for t in self._retiring if not t.isFinished()]
         self.cache.close()
         self.glossary.close()
+        if stuck:
+            log.warning("%d hilos no terminaron a tiempo al salir; se fuerza el cierre", len(stuck))
+            logging.shutdown()
+            os._exit(0)
 
     def _warn(self, text: str) -> None:
         QMessageBox.warning(self, APP_NAME, text)

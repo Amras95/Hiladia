@@ -62,6 +62,11 @@ class TranslatedItem:
     style: TextStyle | None = None
     live: bool = False        # traducción provisional de un texto que aún se está escribiendo
     stuck: bool = False       # el traductor no supo traducirlo: no se espera traducción (no es "pendiente")
+    role: str = ""            # "dialogue" (frase), "name" (placa del personaje) o "" (menús, botones…)
+    speaker: str = ""         # nombre del personaje que dice esta frase (si se ve su placa)
+    talking: bool | None = None  # ¿se veía a alguien mover la boca mientras se escribía? None = no se sabe
+    dialog_id: str = ""       # la misma frase mientras se escribe tiene el mismo id (para leerla una vez)
+    started: float = 0.0      # cuándo empezó a escribirse
 
 
 _TITLE_TOKEN = re.compile(r"[^\W_]+")
@@ -253,6 +258,9 @@ class TranslationPipeline:
         self.font_samples = True                 # enviar muestras para imitar la letra del juego
         self.make_plates = False                 # reconstruir el fondo de detrás del texto (modo "encima")
         self.game_title: GameTitle | None = None  # el logotipo/título del juego no se traduce
+        self.speech = False                      # anotar diálogos, personaje y bocas (lectura en voz alta)
+        self._mouths = None
+        self._roots = None
         self._plates: dict[str, tuple] = {}      # clave -> (rect, plate, plate_rect, busy)
         self._sampled: dict[str, int] = {}       # estilo -> muestras enviadas
 
@@ -426,6 +434,8 @@ class TranslationPipeline:
                 if it.key in upgraded:
                     it.translation = upgraded[it.key]
         changed = self._frame_changed(frame) or self._refresh_due()
+        if self.speech:
+            self._watch_mouths(frame)
         pending = [it for it in self._last_items if it.translation is None and not it.stuck]
         if not changed and not pending:
             # Imagen quieta: no hace falta OCR, pero hay que seguir enviando lo que hay en pantalla;
@@ -512,8 +522,55 @@ class TranslationPipeline:
                         for k, (_, rect, style) in zip(keys, detected)]
         if self.make_plates:
             self._attach_plates(result.items, frame)
+        if self.speech:
+            self._annotate_speech(result.items, detected)
         self._last_items = result.items
         return result
+
+    def _watch_mouths(self, frame: Frame) -> None:
+        from .speech import MouthWatcher
+
+        if self._mouths is None:
+            self._mouths = MouthWatcher()
+        small = getattr(self, "_pending_small", None)
+        if small is None:
+            return
+        sx = small.shape[1] / float(frame.image.shape[1])
+        sy = small.shape[0] / float(frame.image.shape[0])
+        exclude, cut = [], None
+        for it in self._last_items:
+            x, y, w, h = it.rect
+            m = max(4.0, h * 0.5)
+            exclude.append((int((x - frame.left - m) * sx), int((y - frame.top - m) * sy),
+                            int((w + 2 * m) * sx) + 1, int((h + 2 * m) * sy) + 1))
+            if it.role == "dialogue":
+                top = int((y - frame.top - h * 0.6) * sy)  # el cuadro de diálogo empieza un poco más arriba
+                cut = top if cut is None else min(cut, top)
+        self._mouths.observe(small, exclude, cut)
+
+    def _annotate_speech(self, items: list[TranslatedItem], detected) -> None:
+        """Marca qué es diálogo, de qué personaje es y si se le veía hablar (para leerlo en voz alta)."""
+        from .speech import DialogueRoots, MouthWatcher, find_speaker, is_dialogue
+
+        if self._roots is None:
+            self._roots = DialogueRoots()
+        if self._mouths is None:
+            self._mouths = MouthWatcher()
+        now = time.monotonic()
+        labels = [(it.key, it.rect) for it in items if not is_dialogue(it.key, it.style.lines if it.style else 1)]
+        for it in items:
+            lines = it.style.lines if it.style else 1
+            if not is_dialogue(it.key, lines):
+                continue
+            it.role = "dialogue"
+            it.dialog_id = self._roots.root(it.key, now)
+            it.started = self._roots.started.get(it.dialog_id, now)
+            it.speaker = find_speaker(it.rect, labels)
+            end = max(self._roots.last_change.get(it.dialog_id, now), it.started + 0.6)
+            it.talking = self._mouths.talking_between(it.started, end)
+            for other in items:
+                if other.key == it.speaker:
+                    other.role = "name"
 
     def _attach_plates(self, items: list[TranslatedItem], frame: Frame) -> None:
         """Fondo del juego sin las letras originales, para pintar encima la traducción sin recuadro."""
@@ -595,7 +652,7 @@ if Signal is not None:
                     except Exception as exc:
                         log.exception("Error en el pipeline")
                         res = StepResult(error=f"Error interno: {exc}")
-                    if res is not None:
+                    if res is not None and not self._stop:
                         self.result.emit(res)
                     elapsed = (time.perf_counter() - t0) * 1000
                     # Texto nuevo esperando a confirmarse: se vuelve a leer enseguida en vez de esperar

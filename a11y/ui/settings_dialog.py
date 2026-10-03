@@ -9,7 +9,8 @@ from PySide6.QtCore import QThread, Signal
 from PySide6.QtGui import QColor, QKeySequence
 from PySide6.QtWidgets import (QCheckBox, QScrollArea, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
                                QFontComboBox, QFormLayout, QKeySequenceEdit, QLabel, QLineEdit, QPushButton,
-                               QSpinBox, QTabWidget, QVBoxLayout, QWidget)
+                               QSpinBox, QTabWidget, QVBoxLayout, QWidget, QHBoxLayout, QHeaderView, QTableWidget,
+                               QTableWidgetItem)
 
 from ..config import AppConfig
 from ..ocr import ENGINES
@@ -23,6 +24,7 @@ HOTKEY_LABELS = {
     "select_region": "Elegir zona con texto",
     "toggle_original": "Mostrar / ocultar texto original",
     "save_snapshot": "Guardar captura con traducciones",
+    "toggle_voice": "Activar / desactivar la lectura en voz alta",
 }
 
 
@@ -53,6 +55,64 @@ def _scroll(widget: QWidget) -> QScrollArea:
     return area
 
 
+class PeopleDialog(QDialog):
+    """Voz de cada personaje del juego: la que se ha averiguado (internet) y la que elija el jugador."""
+
+    LABELS = {"f": "Femenina", "m": "Masculina", "n": "Neutra"}
+    SOURCES = {"manual": "tú", "wikidata": "Wikidata", "fandom": "wiki del juego", "seen": "aún no se sabe"}
+
+    def __init__(self, book, game: str, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.book, self.game = book, game
+        self.setWindowTitle(f"Voces de los personajes — {game}")
+        self.resize(520, 520)
+        lay = QVBoxLayout(self)
+        tip = QLabel("Los nombres se añaden solos al aparecer en los diálogos o al buscar el juego en internet. "
+                     "Cambia la voz de quien no suene bien.")
+        tip.setWordWrap(True)
+        lay.addWidget(tip)
+        self.table = QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels(["Personaje", "Voz", "Origen"])
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        lay.addWidget(self.table)
+        add = QHBoxLayout()
+        self.new_name = QLineEdit()
+        self.new_name.setPlaceholderText("Nombre tal como aparece en el juego")
+        btn = QPushButton("Añadir")
+        btn.clicked.connect(self._add)
+        add.addWidget(self.new_name, 1)
+        add.addWidget(btn)
+        lay.addLayout(add)
+        close = QDialogButtonBox(QDialogButtonBox.Close)
+        close.button(QDialogButtonBox.Close).setText("Cerrar")
+        close.rejected.connect(self.accept)
+        lay.addWidget(close)
+        self._fill()
+
+    def _fill(self) -> None:
+        chars = sorted(self.book.characters(self.game).items(), key=lambda kv: kv[0].casefold())
+        self.table.setRowCount(len(chars))
+        for row, (name, entry) in enumerate(chars):
+            self.table.setItem(row, 0, QTableWidgetItem(name))
+            combo = QComboBox()
+            for g, label in self.LABELS.items():
+                combo.addItem(label, g)
+            combo.setCurrentIndex(max(0, combo.findData(entry.get("g", "n"))))
+            combo.currentIndexChanged.connect(lambda _i, n=name, c=combo: self._changed(n, c))
+            self.table.setCellWidget(row, 1, combo)
+            self.table.setItem(row, 2, QTableWidgetItem(self.SOURCES.get(entry.get("src", ""), entry.get("src", ""))))
+
+    def _changed(self, name: str, combo: QComboBox) -> None:
+        self.book.set(self.game, name, combo.currentData(), "manual")
+
+    def _add(self) -> None:
+        name = self.new_name.text().strip()
+        if name:
+            self.book.set(self.game, name, "n", "manual")
+            self.new_name.clear()
+            self._fill()
+
+
 class SettingsDialog(QDialog):
     def __init__(self, cfg: AppConfig, cache: TranslationCache | None, parent: QWidget | None = None):
         super().__init__(parent)
@@ -65,6 +125,7 @@ class SettingsDialog(QDialog):
         tabs.addTab(_scroll(self._translation_tab()), "Traducción")
         tabs.addTab(self._glossary_tab(), "Glosario")
         tabs.addTab(self._appearance_tab(), "Apariencia")
+        tabs.addTab(_scroll(self._voice_tab()), "Lectura en voz alta")
         tabs.addTab(self._hotkeys_tab(), "Atajos")
         tabs.addTab(self._app_tab(), "Esta aplicación")
         layout.addWidget(tabs)
@@ -368,6 +429,108 @@ class SettingsDialog(QDialog):
         f.addRow("Máximo de textos en el panel:", self.max_items)
         return w
 
+    def _voice_tab(self) -> QWidget:
+        from ..voice import pick_defaults, voices_for
+        from ..voice.tts import create_engine
+
+        v = self.cfg.voice
+        w = QWidget()
+        f = QFormLayout(w)
+        info = QLabel("Lee en voz alta los diálogos traducidos (los menús y botones no). La voz depende de quién "
+                      "habla: femenina para las chicas, masculina para los chicos y neutra cuando no se ve a nadie "
+                      "mover la boca (narración, pensamientos) o no se sabe quién es.")
+        info.setWordWrap(True)
+        info.setProperty("role", "muted")
+        f.addRow(info)
+        self.voice_on = QCheckBox("Leer en voz alta los diálogos traducidos")
+        self.voice_on.setChecked(v.enabled)
+        f.addRow(self.voice_on)
+
+        self._tts = create_engine()
+        try:
+            voices = self._tts.voices() if self._tts else []
+        except Exception as exc:  # noqa: BLE001
+            voices = []
+            f.addRow(QLabel(f"No se pudieron leer las voces de Windows: {exc}"))
+        if not voices:
+            f.addRow(QLabel("No se han encontrado voces. Instálalas en Windows: Configuración → Hora e idioma → "
+                            "Voz → Agregar voces (español)."))
+        lang = self.cfg.translation.target_lang
+        mine = voices_for(voices, lang)
+        ordered = mine + [x for x in voices if x not in mine]
+        defaults = pick_defaults(voices, lang)
+        self._voice_list = ordered
+        self.voice_combos: dict[str, QComboBox] = {}
+        for key, label, current in (("f", "Voz femenina:", v.female), ("m", "Voz masculina:", v.male),
+                                    ("n", "Voz neutra (narración):", v.neutral)):
+            combo = QComboBox()
+            auto = defaults.get(key)
+            combo.addItem(f"Automática ({auto.name})" if auto else "Automática", "")
+            for x in ordered:
+                combo.addItem(x.label, x.id)
+            combo.setCurrentIndex(max(0, combo.findData(current)))
+            test = QPushButton("Probar")
+            test.clicked.connect(lambda _=False, k=key, c=combo: self._test_voice(k, c))
+            row = QWidget()
+            hl = QHBoxLayout(row)
+            hl.setContentsMargins(0, 0, 0, 0)
+            hl.addWidget(combo, 1)
+            hl.addWidget(test)
+            f.addRow(label, row)
+            self.voice_combos[key] = combo
+
+        self.voice_rate = QDoubleSpinBox()
+        self.voice_rate.setRange(0.5, 2.5)
+        self.voice_rate.setSingleStep(0.1)
+        self.voice_rate.setValue(v.rate)
+        self.voice_rate.setSuffix(" ×")
+        f.addRow("Velocidad:", self.voice_rate)
+        self.voice_by_char = QCheckBox("Voz según el personaje (chica / chico, por el nombre que aparece en el diálogo)")
+        self.voice_by_char.setChecked(v.by_character)
+        f.addRow(self.voice_by_char)
+        self.voice_still = QCheckBox("Voz neutra si no se ve a nadie mover la boca")
+        self.voice_still.setChecked(v.neutral_if_still)
+        f.addRow(self.voice_still)
+        people = QPushButton("Voces de los personajes…")
+        people.clicked.connect(self._edit_people)
+        f.addRow(people)
+        return w
+
+    def _test_voice(self, key: str, combo: QComboBox) -> None:
+        import threading
+
+        from ..voice import pick_defaults
+        from ..voice.tts import Player
+
+        vid = combo.currentData()
+        voice = next((x for x in self._voice_list if x.id == vid), None) or \
+            pick_defaults(self._voice_list, self.cfg.translation.target_lang).get(key)
+        text = {"f": "Hola. Así sonará la voz de los personajes femeninos.",
+                "m": "Hola. Así sonará la voz de los personajes masculinos.",
+                "n": "Así sonará la narración y los pensamientos."}[key]
+        rate = self.voice_rate.value()
+
+        def run():
+            try:
+                Player().play(self._tts.synthesize(text, voice, rate))
+            except Exception as exc:  # noqa: BLE001
+                import logging
+                logging.getLogger(__name__).warning("Prueba de voz fallida: %s", exc)
+
+        if self._tts is not None:
+            threading.Thread(target=run, daemon=True).start()
+
+    def _edit_people(self) -> None:
+        book = getattr(self.parent(), "speakers", None)
+        if book is None:
+            from ..config import app_data_dir
+            from ..voice import SpeakerBook
+
+            book = SpeakerBook(app_data_dir() / "voices.json")
+            if self.parent() is not None:
+                self.parent().speakers = book
+        PeopleDialog(book, self.cfg.glossary.game, self).exec()
+
     def _hotkeys_tab(self) -> QWidget:
         w = QWidget()
         f = QFormLayout(w)
@@ -447,6 +610,12 @@ class SettingsDialog(QDialog):
             seq = edit.keySequence().toString(QKeySequence.PortableText)
             if seq:
                 setattr(self.cfg.hotkeys, key, seq)
+        v = self.cfg.voice
+        v.enabled = self.voice_on.isChecked()
+        v.female, v.male, v.neutral = (self.voice_combos[k].currentData() or "" for k in ("f", "m", "n"))
+        v.rate = self.voice_rate.value()
+        v.by_character = self.voice_by_char.isChecked()
+        v.neutral_if_still = self.voice_still.isChecked()
         g = self.cfg.glossary
         g.enabled = self.gloss_enabled.isChecked()
         g.auto_learn = self.gloss_learn.isChecked()

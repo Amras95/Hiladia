@@ -22,7 +22,9 @@ log = logging.getLogger(__name__)
 
 WIKIDATA_API = "https://www.wikidata.org/w/api.php"
 USER_AGENT = "AriadnaGuide/0.5 (accessibility overlay for games; https://github.com/)"
-P_CHARACTERS, P_SERIES, P_FRANCHISE, P_FANDOM = "P674", "P179", "P8345", "P4073"
+P_CHARACTERS, P_SERIES, P_FRANCHISE, P_FANDOM, P_GENDER = "P674", "P179", "P8345", "P4073", "P21"
+# sexo o género en Wikidata: mujer, mujer trans / hombre, hombre trans
+GENDER_IDS = {"Q6581072": "f", "Q1052281": "f", "Q6581097": "m", "Q2449503": "m"}
 FANDOM_CATEGORIES = ("Characters", "Locations", "Places", "Organizations", "Groups", "Terminology", "Concepts",
                      "Factions", "Races", "Species", "Cities", "Countries", "Regions")
 GAME_WORDS = ("video game", "videojuego", "game", "juego", "visual novel", "compilation")
@@ -37,6 +39,7 @@ class WebTerm:
     translation: str | None
     source: str        # "wikidata" | "fandom:<wiki>"
     kind: str          # "character" | "place" | "term"
+    gender: str = ""   # personajes: "f" | "m" | "" (para elegir la voz al leerlo en voz alta)
 
 
 @dataclass
@@ -175,12 +178,13 @@ class GameLookup:
             char_ids = list(dict.fromkeys(char_ids))
             if char_ids:
                 self.progress(f"Leyendo {len(char_ids)} personajes de Wikidata…")
-                for ent in self.entities(char_ids, props="labels").values():
+                for ent in self.entities(char_ids, props="labels|claims").values():
                     src_name = self._label(ent, self.src) or self._label(ent, "en")
                     tgt_name = self._label(ent, self.tgt)
                     if _plausible_name(src_name):
                         tr = tgt_name if tgt_name and tgt_name != src_name else None
-                        info.terms.append(WebTerm(src_name, tr, "wikidata", "character"))
+                        gender = next((GENDER_IDS[g] for g in self.claim_values(ent, P_GENDER) if g in GENDER_IDS), "")
+                        info.terms.append(WebTerm(src_name, tr, "wikidata", "character", gender))
         if not info.fandom_wikis:  # adivinar el subdominio: "aceattorney", "aceattorneyinvestigations"…
             names = [info.label or query] + [self._label(e, "en") for e in related.values()]
             for n in names:
@@ -211,7 +215,7 @@ class GameLookup:
                 for part in t.term.split():
                     if (len(part) >= 4 and part[:1].isupper() and part.lower() not in CONNECTORS
                             and not is_common_word(part, self.src) and part not in out):
-                        out[part] = WebTerm(part, None, t.source, "character")
+                        out[part] = WebTerm(part, None, t.source, "character", t.gender)
         return list(out.values())
 
 

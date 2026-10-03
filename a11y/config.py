@@ -89,6 +89,17 @@ class FanConfig:
 
 
 @dataclass
+class VoiceConfig:
+    enabled: bool = False            # leer en voz alta los diálogos traducidos (los menús no)
+    female: str = ""                 # id de la voz femenina ("" = la primera del idioma)
+    male: str = ""
+    neutral: str = ""                # narración, pensamientos o cuando no se sabe quién habla
+    rate: float = 1.0                # velocidad (1 = normal)
+    by_character: bool = True        # voz según el personaje (chica/chico)
+    neutral_if_still: bool = True    # voz neutra si no se ve a nadie mover la boca
+
+
+@dataclass
 class OverlayConfig:
     mode: str = "panel"              # "panel" | "inplace"
     font_family: str = "Segoe UI"
@@ -117,6 +128,7 @@ class HotkeyConfig:
     select_region: str = "Ctrl+Alt+R"
     toggle_original: str = "Ctrl+Alt+O"
     save_snapshot: str = "Ctrl+Alt+S"
+    toggle_voice: str = "Ctrl+Alt+V"
 
 
 @dataclass
@@ -135,6 +147,7 @@ class AppConfig:
     fan: FanConfig = field(default_factory=FanConfig)
     hotkeys: HotkeyConfig = field(default_factory=HotkeyConfig)
     ui: UiConfig = field(default_factory=UiConfig)
+    voice: VoiceConfig = field(default_factory=VoiceConfig)
     config_version: int = 5
 
     # ------------------------------------------------------------------ io

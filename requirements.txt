@@ -9,3 +9,6 @@ wordfreq>=3.0
 ctranslate2>=4.0
 sentencepiece>=0.2
 windows-capture>=2.0; sys_platform == "win32"
+# Lectura en voz alta con las voces de Windows (Helena, Laura, Pablo…)
+winrt-Windows.Media.SpeechSynthesis>=2.0; sys_platform == "win32"
+winrt-Windows.Storage.Streams>=2.0; sys_platform == "win32"

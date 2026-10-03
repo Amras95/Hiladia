@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 from collections import deque
 from dataclasses import asdict, dataclass
@@ -155,62 +156,125 @@ def candidate_families(limit: int = 300) -> list[str]:
     return out
 
 
+PROBE_PX = 24     # primera pasada: todas las fuentes, pequeñas y solo normales (rápido)
+PROBE_H = 20
+FINALISTS = 8     # segunda pasada: las mejores, grandes y también en negrita
+
+
 def best_match(sample: np.ndarray, ink_h: float, line_h: float, text: str,
-               candidates: list[tuple[str, bool]]) -> FontMatch | None:
-    """Prueba todas las candidatas de golpe (para tests y uso sin interfaz)."""
-    job = _Job("", sample, ink_h, line_h, text, deque(candidates))
-    while job.queue:
-        job.step()
-    return job.result()
+               families: list[str]) -> FontMatch | None:
+    """La fuente instalada más parecida, en dos pasadas para que tarde poco (~0,3-0,5 s con 300 fuentes).
+
+    1. Todas las fuentes a tamaño pequeño, comparadas con la silueta del juego reducida: descarta las que no
+       se parecen nada (sin serifa vs. con serifa, anchas vs. estrechas…).
+    2. Las mejores, a tamaño grande y en normal y negrita, con la silueta completa: elige la buena y calcula
+       su tamaño y espaciado.
+    """
+    import cv2
+
+    if isinstance(families, list) and families and isinstance(families[0], tuple):
+        families = list(dict.fromkeys(f for f, _ in families))  # compatibilidad: pares (familia, negrita)
+    small = sample
+    if sample.shape[0] > PROBE_H:
+        f = PROBE_H / sample.shape[0]
+        small = cv2.resize(sample, (max(1, int(sample.shape[1] * f)), PROBE_H), interpolation=cv2.INTER_AREA)
+    ranked = []
+    for fam in families:
+        r = render_mask(text, fam, False, PROBE_PX)
+        if r is not None:
+            ranked.append((score_masks(small, r[0])[0], fam))
+    ranked.sort(reverse=True)
+    best: tuple[float, str, bool, float, float] | None = None
+    for _, fam in ranked[:FINALISTS]:
+        for bold in (False, True):
+            r = render_mask(text, fam, bold)
+            if r is None:
+                continue
+            mask, ink_px = r
+            score, ratio = score_masks(sample, mask)
+            if best is None or score > best[0]:
+                px = RENDER_PX * ink_h / max(1.0, ink_px)          # misma altura de letra que el juego
+                spacing = float(np.clip(100.0 * ratio, 85.0, 120.0))  # mismo ancho de línea
+                best = (score, fam, bold, px, spacing)
+    if best is None or best[0] < MIN_SCORE:
+        return None
+    score, fam, bold, px, spacing = best
+    return FontMatch(fam, bold, px / max(1.0, line_h), spacing, round(score, 3))
 
 
-class _Job:
-    def __init__(self, sig: str, sample: np.ndarray, ink_h: float, line_h: float, text: str, queue: deque):
-        self.sig, self.sample, self.ink_h, self.line_h, self.text = sig, sample, ink_h, line_h, text
-        self.queue = queue
-        self.best: tuple[float, str, bool, float, float] | None = None  # score, family, bold, px, spacing
-
-    def step(self) -> None:
-        family, bold = self.queue.popleft()
-        rendered = render_mask(self.text, family, bold)
-        if rendered is None:
-            return
-        mask, ink_px = rendered
-        score, ratio = score_masks(self.sample, mask)
-        if self.best is None or score > self.best[0]:
-            px = RENDER_PX * self.ink_h / max(1.0, ink_px)       # misma altura de letra que el juego
-            spacing = float(np.clip(100.0 * ratio, 85.0, 120.0))  # mismo ancho de línea
-            self.best = (score, family, bold, px, spacing)
-
-    def result(self) -> FontMatch | None:
-        if self.best is None or self.best[0] < MIN_SCORE:
-            return None
-        score, family, bold, px, spacing = self.best
-        return FontMatch(family, bold, px / max(1.0, self.line_h), spacing, round(score, 3))
+def _sig_parts(sig: str) -> tuple[int, str]:
+    """"h11-fg444-bgd" -> (11, "fg444-bgd")"""
+    head, _, rest = sig.partition("-")
+    try:
+        return int(head[1:]), rest
+    except ValueError:
+        return 0, rest
 
 
 try:
-    from PySide6.QtCore import QObject, QTimer, Signal
+    from PySide6.QtCore import QObject, QThread, Signal
 except ImportError:  # pragma: no cover
     QObject = object  # type: ignore[assignment,misc]
     Signal = None  # type: ignore[assignment]
 
+_RETIRED: list = []
+
 if Signal is not None:
+    class _MatchThread(QThread):
+        """Busca las fuentes en otro hilo: la interfaz y las traducciones no esperan."""
+
+        done = Signal(str, object)  # firma, FontMatch | None
+
+        def __init__(self, families: list[str]):
+            super().__init__()
+            self.families = families
+            self._jobs: deque = deque()
+            self._cond = threading.Condition()
+            self._stop = False
+
+        def submit(self, job: tuple) -> None:
+            with self._cond:
+                self._jobs.append(job)
+                self._cond.notify()
+
+        def stop(self) -> None:
+            with self._cond:
+                self._stop = True
+                self._cond.notify()
+
+        def run(self) -> None:
+            while True:
+                with self._cond:
+                    while not self._jobs and not self._stop:
+                        self._cond.wait(0.5)
+                    if self._stop:
+                        return
+                    sig, sample, ink_h, line_h, text = self._jobs.popleft()
+                t0 = time.perf_counter()
+                try:
+                    m = best_match(sample, ink_h, line_h, text, self.families)
+                except Exception:
+                    log.exception("Error buscando la letra del juego")
+                    m = None
+                log.info("Letra del juego (%s): %s en %.2f s", sig,
+                         f"{m.family}{' negrita' if m.bold else ''} ({m.score:.2f})" if m else "ninguna parecida",
+                         time.perf_counter() - t0)
+                self.done.emit(sig, m)
+
     class FontMatcher(QObject):
-        """Busca en segundo plano (a ratos, sin congelar la interfaz) la fuente de cada estilo del juego."""
+        """Fuente del juego para cada estilo de texto: la guardada, una ya encontrada para un estilo
+        parecido (al instante) o la que se busca en segundo plano."""
 
         matched = Signal(str, object)  # firma del estilo, FontMatch | None
 
-        def __init__(self, game: str, store: Path | None = None, budget_ms: float = 6.0):
+        def __init__(self, game: str, store: Path | None = None):
             super().__init__()
             self.game = game or "General"
             self.store = store
-            self.budget = budget_ms / 1000.0
             self.matches: dict[str, FontMatch | None] = {}
-            self._jobs: deque[_Job] = deque()
-            self._candidates: list[tuple[str, bool]] | None = None
             self._failed: dict[str, int] = {}
-            self._timer = QTimer(self, interval=15, timeout=self._work)
+            self._busy: set[str] = set()
+            self._thread: _MatchThread | None = None
             self._load()
 
         def _load(self) -> None:
@@ -233,39 +297,51 @@ if Signal is not None:
                 log.warning("No se pudieron guardar las fuentes", exc_info=True)
 
         def get(self, sig: str) -> FontMatch | None:
-            return self.matches.get(sig) if sig else None
+            """La de ese estilo o, mientras se busca, la de un estilo del mismo color y tamaño parecido."""
+            if not sig:
+                return None
+            if sig in self.matches:
+                return self.matches[sig]
+            h, rest = _sig_parts(sig)
+            near = [(abs(h2 - h), m) for k, m in self.matches.items() if m is not None
+                    for h2, rest2 in [_sig_parts(k)] if rest2 == rest and abs(h2 - h) <= 3]
+            return min(near, key=lambda x: x[0])[1] if near else None
 
         def offer(self, sig: str, sample, ink_h: float, line_h: float, text: str) -> None:
             """Una muestra de un estilo de texto del juego. Solo se busca una vez por estilo."""
-            if not sig or sample is None or sig in self.matches or any(j.sig == sig for j in self._jobs):
+            if not sig or sample is None or sig in self.matches or sig in self._busy:
                 return
             if sum(c.isalpha() for c in text) < 6:
                 return  # muy poco texto para distinguir fuentes
-            if self._candidates is None:
-                fams = candidate_families()
-                self._candidates = [(f, b) for f in fams for b in (False, True)]
+            if self._thread is None:
+                fams = candidate_families()  # QFontDatabase: mejor en el hilo de la interfaz
                 log.info("Imitar la letra del juego: %d fuentes candidatas", len(fams))
-            self._jobs.append(_Job(sig, sample, ink_h, line_h, text, deque(self._candidates)))
-            if not self._timer.isActive():
-                self._timer.start()
+                self._thread = _MatchThread(fams)
+                self._thread.done.connect(self._on_done)
+                self._thread.start()
+            self._busy.add(sig)
+            self._thread.submit((sig, sample, ink_h, line_h, text))
 
-        def _work(self) -> None:
-            end = time.perf_counter() + self.budget
-            while self._jobs and time.perf_counter() < end:
-                job = self._jobs[0]
-                if job.queue:
-                    job.step()
-                    continue
-                self._jobs.popleft()
-                m = job.result()
-                if m is None:
-                    self._failed[job.sig] = self._failed.get(job.sig, 0) + 1
-                    if self._failed[job.sig] < 3:
-                        continue  # se probará con otra muestra de ese estilo (otro texto)
-                self.matches[job.sig] = m
-                log.info("Letra del juego (%s): %s", job.sig,
-                         f"{m.family}{' negrita' if m.bold else ''} ({m.score:.2f})" if m else "ninguna parecida")
-                self._save()
-                self.matched.emit(job.sig, m)
-            if not self._jobs:
-                self._timer.stop()
+        def _on_done(self, sig: str, m) -> None:
+            self._busy.discard(sig)
+            if m is None:
+                self._failed[sig] = self._failed.get(sig, 0) + 1
+                if self._failed[sig] < 3:
+                    return  # se probará con otra muestra de ese estilo (otro texto)
+            self.matches[sig] = m
+            self._save()
+            self.matched.emit(sig, m)
+
+        def close(self) -> QThread | None:
+            """Para la búsqueda sin esperar; devuelve el hilo (si sigue vivo) para esperarlo al salir."""
+            t, self._thread = self._thread, None
+            if t is not None:
+                try:
+                    t.done.disconnect(self._on_done)
+                except (RuntimeError, TypeError):
+                    pass
+                t.stop()
+                # que Python no destruya el hilo mientras aún termina (Qt abortaría la app)
+                _RETIRED.append(t)
+                t.finished.connect(lambda: _RETIRED.remove(t) if t in _RETIRED else None)
+            return t
