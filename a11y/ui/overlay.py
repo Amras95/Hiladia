@@ -436,6 +436,16 @@ class InplaceOverlay(OverlayBase):
                 px -= 1
             font = self._font_px(px)
             fm = QFontMetrics(font)
+            if fm.horizontalAdvance(text) > cap and " " in text.strip():
+                # No cabe en una línea sin pisar el botón de al lado ("Reproducción automática"):
+                # en dos líneas dentro del alto del botón suele caber con una letra más grande.
+                two = self._fit_two_lines(text, cap, box.height(), start_px)
+                if two is not None:
+                    px2, font2, br2 = two
+                    top = box.y() + (box.height() - br2.height()) / 2  # centrado en el botón
+                    box2 = QRectF(box.x(), top, box.width(), br2.height())
+                    self._draw_patch(p, box2, br2.width() + 4, br2, px2, font2, text, bg, fg)
+                    return
             # Nunca se corta la palabra ("Opcion|es"): si no cabe, el parche gana sitio hacia la izquierda
             # (hasta el texto anterior de la fila) y, si aún falta, sobresale por la derecha.
             width = int(max(width, fm.horizontalAdvance(text) + 6))
@@ -458,6 +468,21 @@ class InplaceOverlay(OverlayBase):
             br = QFontMetrics(font).boundingRect(QRect(0, 0, width, 100000), Qt.TextWordWrap, text)
 
         self._draw_patch(p, box, width, br, px, font, text, bg, fg)
+
+    def _fit_two_lines(self, text: str, cap: float, box_h: float, start_px: int):
+        """Tamaño de letra más grande con el que el texto cabe en `cap` de ancho y, como mucho, dos líneas
+        que no se salgan mucho del alto del botón. None si ni así cabe."""
+        words = text.split()
+        for px in range(int(start_px), 8, -1):
+            font = self._font_px(px)
+            fm = QFontMetrics(font)
+            if max(fm.horizontalAdvance(w) for w in words) > cap:
+                continue  # una palabra sola no cabe: se partiría por la mitad
+            br = fm.boundingRect(QRect(0, 0, int(cap), 100000), Qt.TextWordWrap, text)
+            lines = round(br.height() / max(1, fm.lineSpacing()))
+            if lines <= 2 and br.height() <= box_h * 1.35:
+                return px, font, br
+        return None
 
     def _draw_patch(self, p: QPainter, box: QRectF, width: int, br: QRect, px: int, font: QFont, text: str,
                     bg: QColor, fg: QColor, single: bool = False) -> None:

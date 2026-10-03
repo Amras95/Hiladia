@@ -65,7 +65,7 @@ Se pueden cambiar en *Aplicación → Ajustes → Atajos*.
 | **IA a elegir** | Ollama o LM Studio: **gratis y sin límites** (en tu PC). Servicios con tu clave: según su plan | Entiende modismos como Claude. Con Ollama, la app descarga sola el modelo (`gemma3:4b`, ~3 GB). También vale para OpenRouter (tiene modelos gratuitos), Groq, Mistral, OpenAI o cualquier servicio compatible con OpenAI. |
 | **IA Claude** | Depende de tu cuenta de la API | Necesita clave. Es la de mejor calidad: entiende modismos ("did a real number on us"), el tono de cada personaje y el contexto de las frases anteriores. Usa `claude-haiku-4-5-20251001` por defecto, que es rápido y barato. |
 | Google (gratis) | Bloquea si recibe muchas peticiones | La app se limita a 20 peticiones por minuto y, si Google la bloquea, cambia sola al traductor local durante unos minutos. |
-| DeepL | 500 000 caracteres al mes gratis | Necesita clave. Es el de mejor calidad para idiomas europeos. |
+| DeepL | 500 000 caracteres al mes gratis | Necesita clave. Es el de mejor calidad para idiomas europeos. La app le pasa las frases anteriores del diálogo como contexto y le pide traducir las expresiones por su sentido. |
 | Microsoft Translator | 2 millones de caracteres al mes gratis | Necesita clave y región de Azure (plan F0). |
 
 Para gastar menos peticiones:
@@ -181,6 +181,8 @@ Activa *Ajustes → Apariencia → «Mostrar las traducciones en streams, grabac
 - **Japonés y coreano**: instala `winocr` (viene en `requirements-optional.txt`) y el paquete de idioma de Windows.
   En modo *Automático*, la app elige sola el mejor motor OCR para cada idioma.
 - **DeepL** da mejor calidad: crea una clave gratuita en deepl.com/pro-api y pégala en *Ajustes → Traducción*.
+- **Expresiones y frases hechas** ("his goose was cooked", "ace in the hole"): DeepL mejora con el contexto, pero
+  quien mejor las capta es una IA (*Claude*, o *Groq*/*OpenRouter* gratis), que traduce como un localizador.
 
 ## Cómo funciona
 

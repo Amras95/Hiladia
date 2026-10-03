@@ -17,6 +17,7 @@ import numpy as np
 from ..capture import Frame, Grabber
 from ..config import TranslationConfig
 from ..ocr import CJK_LANGS, OcrEngine, filter_lines, group_lines, keep_paragraph, normalize
+from ..ocr.grouping import _is_label as is_label, strip_keycap
 from ..translate import TranslationError, TranslationService
 
 log = logging.getLogger(__name__)
@@ -111,6 +112,42 @@ def _small_gray(img: np.ndarray) -> np.ndarray:
     scale = target_w / float(w) if w > target_w else 1.0
     small = cv2.resize(img, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
     return cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.int16)
+
+
+def _gap_after_icon(img: np.ndarray, x: float, y: float, w: float, h: float,
+                    need_filled: bool = False) -> float | None:
+    """Distancia desde `x` hasta donde empieza el texto tras el icono de una tecla ("[R] History").
+
+    Busca, en la primera mitad de la caja, el primer hueco vertical sin tinta tras un bloque de tinta (el
+    icono). Con `need_filled`, el bloque tiene que parecer un icono (cuadrado relleno, no letras).
+    Devuelve None si no hay un hueco claro.
+    """
+    H, W = img.shape[:2]
+    x0, y0 = max(0, int(x)), max(0, int(y))
+    x1, y1 = min(W, int(x + w)), min(H, int(y + h))
+    bh = y1 - y0
+    if x1 - x0 < 8 or bh < 6:
+        return None
+    gray = img[y0:y1, x0:x1].astype(np.float32)
+    gray = gray.mean(axis=2) if gray.ndim == 3 else gray
+    bg = float(np.median(gray))
+    ink = (np.abs(gray - bg) > 40).mean(axis=0)   # parte de cada columna que no es fondo
+    min_gap = max(3, int(bh * (0.2 if need_filled else 0.12)))
+    limit = int((x1 - x0) * 0.5)
+    start, run = None, 0
+    for i in range(limit):
+        if ink[i] > 0.04:
+            if start is not None and run >= min_gap:
+                block = ink[start:i - run]
+                if need_filled and not (0.45 * bh <= len(block) <= 1.4 * bh and float(block.mean()) >= 0.5):
+                    return None  # lo de la izquierda son letras, no un icono
+                return float(max(0, i - 2))  # aquí empieza el texto (con un pelín de margen)
+            if start is None:
+                start = i
+            run = 0
+        elif start is not None:
+            run += 1
+    return None
 
 
 def changed_amount(prev: np.ndarray, cur: np.ndarray, cell: int = 16) -> float:
@@ -271,6 +308,18 @@ class TranslationPipeline:
             if not keep_paragraph(text, self.cfg.min_chars, self.cfg.ignore_numeric):
                 continue
             x, y, pw, ph = par.bbox
+            if len(par.lines) == 1:
+                # Botones con el icono de su tecla delante ("[R] History"): el parche empieza tras el icono
+                # (si no, lo tapa) y la letra de la tecla que leyó el OCR no se traduce ("GOptions")
+                clean, had_key = strip_keycap(text, self.cfg.source_lang)
+                shift = _gap_after_icon(img, x, y, pw, ph, need_filled=not had_key) \
+                    if (had_key or is_label(text)) else None
+                if shift is None and had_key:
+                    removed = max(1, len(text) - len(clean))
+                    shift = min(pw * 0.4, pw * removed / max(1, len(text)) * 1.25)
+                text = clean
+                if shift:
+                    x, pw = x + shift, pw - shift
             rect = (int(frame.left + x / scale), int(frame.top + y / scale),
                     max(1, int(pw / scale)), max(1, int(ph / scale)))
             style = sample_style(img, x, y, pw, ph, len(par.lines))

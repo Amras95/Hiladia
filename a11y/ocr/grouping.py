@@ -149,3 +149,30 @@ def keep_paragraph(text: str, min_chars: int, ignore_numeric: bool) -> bool:
         if digits and letters <= 3 and digits >= letters:
             return False
     return True
+
+
+_KEYCAP_SPACED = re.compile(r"^([A-Z0-9])\s+([A-Z].*)$")       # "R History", "O Autoplay"
+_KEYCAP_GLUED = re.compile(r"^([A-Z0-9])([A-Z][a-z]{2,}\S*)(.*)$")  # "GOptions", "RHistory"
+
+
+def strip_keycap(text: str, lang: str = "en") -> tuple[str, bool]:
+    """Quita el icono de tecla que el OCR lee pegado a un botón ("R History" -> "History").
+
+    Muchos juegos muestran la tecla en un cuadradito delante de la acción; el OCR lo lee como una letra
+    más, y entonces el traductor recibe "GOptions" y el parche tapa también el icono. Solo se aplica a
+    etiquetas cortas. Devuelve (texto, se_quitó).
+    """
+    t = text.strip()
+    if not _is_label(t):
+        return text, False
+    m = _KEYCAP_SPACED.match(t)
+    if m and len(m.group(2).split()) <= 2:
+        return m.group(2), True
+    m = _KEYCAP_GLUED.match(t)
+    if m:
+        from ..glossary.extract import word_frequency
+
+        whole, rest = word_frequency((m.group(1) + m.group(2)).lower(), lang), word_frequency(m.group(2).lower(), lang)
+        if whole is not None and rest is not None and whole < 1.0 and rest >= 1.5:
+            return (m.group(2) + m.group(3)).strip(), True
+    return text, False

@@ -17,7 +17,7 @@ from ..fan import registry
 from ..glossary import Glossary
 from ..translate import TranslationCache
 
-DRAFT_ENGINES = ("claude", "llm", "deepl", "microsoft", "google", "local")
+DRAFT_ENGINES = ("claude", "llm", "deepl-ctx", "deepl", "microsoft", "google", "local")
 
 
 def _ro(text: str) -> QTableWidgetItem:
@@ -388,7 +388,7 @@ class FanDialog(QDialog):
             if not pending:
                 break
             for k, v in self.cache.get_many(engine, src, tgt, pending).items():
-                out[k] = (v, f"borrador ({engine})")
+                out[k] = (v, f"borrador ({engine.split('-')[0]})")
         return out
 
     def _load_seen_lines(self) -> None:

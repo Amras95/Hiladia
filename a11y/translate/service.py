@@ -12,7 +12,12 @@ from .engines import Translator, TranslationError
 
 log = logging.getLogger(__name__)
 
-FALLBACK_SECONDS = 180  # tras un bloqueo, cuánto tiempo se usa el traductor de reserva
+FALLBACK_SECONDS = 180
+
+
+def _cache_name(engine: Translator) -> str:
+    """Nombre en la caché: cambia cuando un motor mejora, para no seguir mostrando sus traducciones viejas."""
+    return getattr(engine, "cache_name", "") or engine.name  # tras un bloqueo, cuánto tiempo se usa el traductor de reserva
 
 
 @dataclass
@@ -106,7 +111,7 @@ class TranslationService:
             pending = [k for k, t in keys.items() if t not in result]
             if not pending:
                 break
-            found = self.cache.get_many(engine.name, self.src, self.tgt, pending)
+            found = self.cache.get_many(_cache_name(engine), self.src, self.tgt, pending)
             result.update({keys[k]: v for k, v in found.items()})
             if engine is self.fast and found:
                 self._enqueue([keys[k] for k in found])  # solo había la rápida: pedir la buena
@@ -191,7 +196,7 @@ class TranslationService:
         self.stats.translated += len(pairs)
         self.stats.last_error = ""
         if store and self.cache is not None and engine.name != "none":
-            self.cache.put_many(engine.name, self.src, self.tgt,
+            self.cache.put_many(_cache_name(engine), self.src, self.tgt,
                                 {self._cache_key(t, prot): tr for t, tr in pairs.items() if t not in retry})
         return pairs
 

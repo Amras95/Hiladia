@@ -1,0 +1,100 @@
+"""Botones con icono de tecla, etiquetas largas y DeepL con contexto para las expresiones."""
+from __future__ import annotations
+
+import os
+import tempfile
+
+import numpy as np
+
+os.environ.setdefault("A11Y_DATA_DIR", tempfile.mkdtemp())
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import cv2  # noqa: E402
+
+from a11y.layers.translation import _gap_after_icon  # noqa: E402
+from a11y.ocr.grouping import strip_keycap  # noqa: E402
+from a11y.translate.engines import DeepLTranslator  # noqa: E402
+
+
+def test_strip_keycap():
+    assert strip_keycap("R History") == ("History", True)
+    assert strip_keycap("GOptions") == ("Options", True)
+    assert strip_keycap("OAutoplay") == ("Autoplay", True)
+    assert strip_keycap("I think") == ("I think", False)          # una frase, no un botón
+    assert strip_keycap("Options") == ("Options", False)
+    assert strip_keycap("Episode 3") == ("Episode 3", False)
+
+
+def _button(with_icon: bool, text: str = "Autoplay") -> np.ndarray:
+    img = np.full((40, 200, 3), 50, np.uint8)
+    x = 10
+    if with_icon:
+        cv2.rectangle(img, (4, 6), (30, 34), (235, 235, 235), -1)  # cuadradito de la tecla
+        cv2.putText(img, "O", (10, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (20, 20, 20), 2)
+        x = 40
+    cv2.putText(img, text, (x, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (240, 240, 240), 2)
+    return img
+
+
+def test_icon_gap_found_only_for_real_icons():
+    shift = _gap_after_icon(_button(True), 0, 0, 200, 40, need_filled=True)
+    assert shift is not None and 28 <= shift <= 40
+    assert _gap_after_icon(_button(False), 0, 0, 200, 40, need_filled=True) is None
+    assert _gap_after_icon(_button(False, "Go Back"), 0, 0, 200, 40, need_filled=True) is None
+
+
+class _Resp:
+    def __init__(self, status, payload=None, text=""):
+        self.status_code, self._payload, self.text = status, payload, text
+
+    def json(self):
+        return self._payload
+
+
+class _Session:
+    def __init__(self, reject=()):
+        self.bodies = []
+        self.reject = set(reject)
+
+    def post(self, url, json=None, **kw):
+        self.bodies.append(json)
+        if self.reject & set(json):
+            return _Resp(400, text="unsupported parameter")
+        return _Resp(200, {"translations": [{"text": f"ES:{t}"} for t in json["text"]]})
+
+
+def test_deepl_sends_context_and_instructions():
+    d = DeepLTranslator("k:fx")
+    d._session = _Session()
+    d.translate_many(["Combined with his confession, the poor guy's goose was well and truly cooked."], "en", "es")
+    d.translate_many(["But Gregory still had his ace in the hole, though."], "en", "es")
+    first, second = d._session.bodies
+    assert "context" not in first
+    assert "goose was well and truly cooked" in second["context"]
+    assert second["model_type"] == "prefer_quality_optimized"
+    assert any("idioms" in i for i in second["custom_instructions"])
+    assert second["ignore_tags"] == ["keep"] and second["tag_handling"] == "xml"
+
+
+def test_deepl_degrades_when_account_rejects_extras():
+    d = DeepLTranslator("k:fx")
+    d._session = _Session(reject={"custom_instructions"})
+    assert d.translate_many(["Hello there, my good friend, how are you?"], "en", "es") == \
+        ["ES:Hello there, my good friend, how are you?"]
+    assert d._level == 1 and "custom_instructions" not in d._session.bodies[-1]
+    d.translate_many(["Second line of the dialogue goes here."], "en", "es")
+    assert "context" in d._session.bodies[-1]  # el contexto sigue funcionando
+
+
+def test_two_line_label_fits_button():
+    from PySide6.QtWidgets import QApplication
+
+    from a11y.config import OverlayConfig
+    from a11y.ui.overlay import InplaceOverlay
+
+    _app = QApplication.instance() or QApplication([])
+    ov = InplaceOverlay(OverlayConfig())
+    fit = ov._fit_two_lines("Reproducción automática", cap=110, box_h=40, start_px=24)
+    assert fit is not None
+    px, _font, br = fit
+    assert px >= 11 and br.width() <= 110 and br.height() <= 40 * 1.35

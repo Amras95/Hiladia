@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import logging
+import re
 import time
 from collections import deque
 from abc import ABC, abstractmethod
@@ -139,20 +140,53 @@ _DEEPL_TARGET = {"en": "EN-US", "pt": "PT-PT", "zh-CN": "ZH-HANS", "zh-TW": "ZH-
 _DEEPL_SOURCE = {"zh-CN": "ZH", "zh-TW": "ZH"}
 
 
+# DeepL solo acepta instrucciones de estilo para estos idiomas de destino
+_DEEPL_INSTRUCTION_LANGS = {"de", "en", "es", "fr", "it", "ja", "ko", "zh"}
+DEEPL_INSTRUCTIONS = [
+    "This is dialogue from a video game: translate idioms and expressions by their meaning, never literally.",
+    "Use natural, colloquial language, as a professional game localizer would.",
+]
+
+
 class DeepLTranslator(Translator):
-    """DeepL API (la cuenta Free da 500.000 caracteres/mes). Mejor calidad en idiomas europeos."""
+    """DeepL API (la cuenta Free da 500.000 caracteres/mes). Mejor calidad en idiomas europeos.
+
+    Para que capte las expresiones ("his goose was cooked", "ace in the hole") se le pide su modelo de
+    más calidad, se le dan instrucciones de localizador de juegos y, como contexto, las frases anteriores
+    del diálogo (el contexto no se traduce ni se cobra). Si la cuenta o el idioma no admiten algo de esto,
+    se desactiva solo y se sigue con lo básico.
+    """
 
     name = "deepl"
+    cache_name = "deepl-ctx"  # traducciones con contexto: no reutiliza las antiguas, más literales
     label = "DeepL (requiere clave API)"
     needs_key = True
     supports_xml_keep = True  # el servicio envía XML con <keep>término</keep> para el glosario
 
+    LEVELS = ("full", "context", "plain")
+
     def __init__(self, api_key: str):
         self.api_key = api_key.strip()
+        self._level = 0
+        self._context: deque[str] = deque(maxlen=3)  # últimas frases de diálogo (originales)
+        self._session = None
 
     @classmethod
     def available(cls) -> bool:
         return importlib.util.find_spec("requests") is not None
+
+    def _body(self, texts: list[str], src: str, tgt: str, level: str) -> dict:
+        body: dict = {"text": texts, "target_lang": _DEEPL_TARGET.get(tgt, tgt.upper()),
+                      "tag_handling": "xml", "ignore_tags": ["keep"]}
+        if src and src != "auto":
+            body["source_lang"] = _DEEPL_SOURCE.get(src, src.split("-")[0].upper())
+        if level in ("full", "context") and self._context:
+            body["context"] = " ".join(self._context)
+        if level == "full":
+            body["model_type"] = "prefer_quality_optimized"
+            if tgt.split("-")[0].lower() in _DEEPL_INSTRUCTION_LANGS:
+                body["custom_instructions"] = DEEPL_INSTRUCTIONS
+        return body
 
     def translate_many(self, texts: list[str], src: str, tgt: str) -> list[str]:
         import requests
@@ -160,15 +194,21 @@ class DeepLTranslator(Translator):
         if not self.api_key:
             raise TranslationError("DeepL: falta la clave API (Ajustes → Traducción)")
         host = "api-free.deepl.com" if self.api_key.endswith(":fx") else "api.deepl.com"
-        data: dict = {"text": texts, "target_lang": _DEEPL_TARGET.get(tgt, tgt.upper()),
-                      "tag_handling": "xml", "ignore_tags": "keep"}
-        if src and src != "auto":
-            data["source_lang"] = _DEEPL_SOURCE.get(src, src.split("-")[0].upper())
-        try:
-            r = requests.post(f"https://{host}/v2/translate", data=data, timeout=10,
-                              headers={"Authorization": f"DeepL-Auth-Key {self.api_key}"})
-        except requests.RequestException as exc:
-            raise TranslationError(f"DeepL: {exc}") from exc
+        if self._session is None:
+            self._session = requests.Session()
+        while True:
+            level = self.LEVELS[self._level]
+            try:
+                r = self._session.post(f"https://{host}/v2/translate", json=self._body(texts, src, tgt, level),
+                                       timeout=10, headers={"Authorization": f"DeepL-Auth-Key {self.api_key}"})
+            except requests.RequestException as exc:
+                raise TranslationError(f"DeepL: {exc}") from exc
+            if r.status_code == 400 and self._level < len(self.LEVELS) - 1:
+                # la cuenta o el idioma no admite el modelo/instrucciones/contexto: se prueba sin ello
+                log.info("DeepL no acepta el modo «%s» (%s); se usa uno más sencillo", level, r.text[:200])
+                self._level += 1
+                continue
+            break
         if r.status_code == 456:
             raise TranslationError("DeepL: cuota mensual agotada", rate_limited=True)
         if r.status_code == 429:
@@ -177,7 +217,11 @@ class DeepLTranslator(Translator):
             raise TranslationError("DeepL: clave API no válida")
         if r.status_code != 200:
             raise TranslationError(f"DeepL: error HTTP {r.status_code}")
-        return [t["text"] for t in r.json()["translations"]]
+        out = [t["text"] for t in r.json()["translations"]]
+        for t in texts:
+            if len(t) > 25:  # solo frases de diálogo como contexto (no botones)
+                self._context.append(re.sub(r"</?keep>", "", t))
+        return out
 
 
 class ArgosTranslator(Translator):
