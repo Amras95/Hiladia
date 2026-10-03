@@ -137,3 +137,35 @@ def test_dialogue_still_merged():
     pars = group_lines([_l("Well, we lost. Von Karma did a real", 100, 900, 600),
                         _l("number on us.", 100, 938, 220)])
     assert len(pars) == 1
+
+
+def test_row_of_buttons_is_not_one_phrase():
+    pars = group_lines([_l("History", 957, 680, 67, 26), _l("Autoplay", 1042, 680, 100, 27),
+                        _l("Options", 1158, 680, 94, 26)])
+    assert sorted(p.text for p in pars) == ["Autoplay", "History", "Options"]
+    # una frase que el OCR partió en dos trozos sí se une
+    pars = group_lines([_l("Well, I don't know how things", 100, 500, 420), _l("went down.", 540, 500, 150)])
+    assert [p.text for p in pars] == ["Well, I don't know how things went down."]
+
+
+def test_rapidocr_reads_every_line_of_long_dialogue():
+    """El clasificador de orientación de RapidOCR "giraba" la 2.ª línea y desaparecía."""
+    import pytest
+
+    from a11y.ocr.engines import RapidOcrEngine
+    if not RapidOcrEngine.available():
+        pytest.skip("RapidOCR no instalado")
+    from PIL import Image, ImageDraw, ImageFont
+    try:
+        font = ImageFont.truetype("LiberationSerif-Regular.ttf", 39)
+    except OSError:
+        pytest.skip("sin fuente serif")
+    img = Image.new("RGB", (1280, 300), (40, 40, 40))
+    d = ImageDraw.Draw(img)
+    d.text((140, 60), "Von Karma had gotten Samson to falsely testify against", font=font, fill=(240, 240, 240))
+    d.text((140, 102), "himself to being an accessory to murder in court.", font=font, fill=(240, 240, 240))
+    eng = RapidOcrEngine()
+    eng.warmup()
+    assert eng._engine.use_angle_cls is False
+    texts = [l.text for l in eng.recognize(cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR))]
+    assert any("accessory" in t for t in texts)

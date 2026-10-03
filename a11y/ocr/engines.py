@@ -37,7 +37,14 @@ class RapidOcrEngine(OcrEngine):
             if self._engine is None:
                 from rapidocr_onnxruntime import RapidOCR
 
-                self._engine = RapidOCR()
+                engine = RapidOCR()
+                # Sin el clasificador de orientación: el texto de los juegos nunca está boca abajo, y el
+                # clasificador a veces "gira" líneas largas normales (p. ej. la 2.ª línea de un diálogo),
+                # que luego no se reconocen y desaparecen. Las versiones 1.2.x ignoran use_cls=False al
+                # llamar, así que se desactiva aquí. Además lee ~20 % más rápido.
+                if hasattr(engine, "use_angle_cls"):
+                    engine.use_angle_cls = False
+                self._engine = engine
 
     def recognize(self, image_bgr: np.ndarray) -> list[OcrLine]:
         self.warmup()

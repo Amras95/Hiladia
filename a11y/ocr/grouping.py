@@ -56,6 +56,17 @@ def _color_dist(a, b) -> float:
     return sum((float(x) - float(y)) ** 2 for x, y in zip(a, b)) ** 0.5
 
 
+_LABEL_END = ".,;!?…-—'\"”»)"
+
+
+def _is_label(text: str) -> bool:
+    """Texto de botón/menú/título: corto (≤ 3 palabras), empieza en mayúscula o número y no acaba en puntuación."""
+    t = text.strip()
+    if not t or t[-1] in _LABEL_END:
+        return False
+    return len(t.split()) <= 3 and len(t) <= 28 and (t[0].isupper() or t[0].isdigit())
+
+
 def merge_row_segments(lines: list[OcrLine]) -> list[OcrLine]:
     """El OCR a veces parte una línea en trozos ("…how things" + "went down."): se vuelven a unir."""
     merged: list[OcrLine] = []
@@ -66,6 +77,8 @@ def merge_row_segments(lines: list[OcrLine]) -> list[OcrLine]:
             v_overlap = min(m.y + m.h, line.y + line.h) - max(m.y, line.y)
             gap = line.x - (m.x + m.w)
             if v_overlap >= 0.5 * h and -0.5 * h <= gap <= 1.2 * h:
+                if gap > 0.25 * h and _is_label(m.text) and _is_label(line.text):
+                    continue  # botones en fila ("History", "Autoplay", "Options"), no una frase partida
                 target = m
                 break
         if target is None:
@@ -78,17 +91,6 @@ def merge_row_segments(lines: list[OcrLine]) -> list[OcrLine]:
         target.text = target.text.rstrip() + " " + line.text.strip()
         target.y, target.w, target.h = y0, x1 - target.x, y1 - y0
     return merged
-
-
-_LABEL_END = ".,;!?…-—'\"”»)"
-
-
-def _is_label(text: str) -> bool:
-    """Texto de botón/menú/título: corto (≤ 3 palabras), empieza en mayúscula o número y no acaba en puntuación."""
-    t = text.strip()
-    if not t or t[-1] in _LABEL_END:
-        return False
-    return len(t.split()) <= 3 and len(t) <= 28 and (t[0].isupper() or t[0].isdigit())
 
 
 def _belongs(par: Paragraph, line: OcrLine) -> bool:
