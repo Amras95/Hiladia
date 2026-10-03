@@ -298,11 +298,13 @@ class OverlayBase(QWidget):
             e.tracker_seen, e.vel, e.tracked_at = heir.tracker_seen, heir.vel, heir.tracked_at
             e.reveal_from = min(_common_prefix(heir.item.translation or "", it.translation or ""),
                                 heir.visible_chars(now))
+        if getattr(it, "instant", False):
+            e.reveal_from = len(it.translation or "")   # cinemática ya vista: la traducción entera, de golpe
         return e
 
     def _should_wait(self, e: _Entry, it: TranslatedItem, now: float) -> bool:
         """¿Se deja la traducción anterior un poco más? (el texto del juego se está escribiendo)"""
-        if not SMOOTH[0]:
+        if not SMOOTH[0] or getattr(it, "instant", False):
             return False
         if it.live:
             due = e.text_changed + LIVE_INTERVAL          # provisionales: como mucho una cada LIVE_INTERVAL

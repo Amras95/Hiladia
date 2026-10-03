@@ -209,8 +209,14 @@ Cada frase traducida se guarda en tu PC (caché y memoria de frases de cada jueg
 En las cinemáticas el texto puede pasar demasiado rápido para leerlo, traducirlo y ponerlo a tiempo. Por eso,
 cuando las frases cambian **sin que pulses ninguna tecla ni botón** (mover el ratón o los joysticks no cuenta), la
 app guarda en tu PC un recorte de cada frase tal como sale, dónde sale, cuánto tarda en escribirse y en qué orden
-van. La próxima vez que pase esa cinemática, cada frase se reconoce en cuanto empieza a salir (sin esperar al OCR)
-y su traducción guardada aparece al instante, escribiéndose al mismo ritmo que el juego.
+van, y cómo era la pantalla unos segundos antes de que empezara. La próxima vez que pase esa cinemática:
+
+- la app reconoce esos segundos de antes y se prepara (carga sus frases y mira la pantalla mucho más a menudo);
+- cada frase se reconoce con sus primeras letras (sin esperar al OCR) y su traducción sale **entera de golpe**,
+  así da tiempo a leerla mientras el juego aún la escribe;
+- el texto en inglés se borra ya entero, también las letras que todavía no han salido, para que no se vea;
+- la traducción se queda puesta mientras la frase siga en pantalla (el OCR solo comprueba, cada segundo, que es
+  esa frase y no otra).
 
 - Solo se mira **cuándo** pulsas algo, nunca qué tecla. Teclado, ratón y mandos XInput (Xbox, Steam Input).
 - Los recortes se quedan en tu PC (carpeta de datos → `cinematicas`) y nunca se suben.

@@ -60,12 +60,14 @@ def text_mask(crop_bgr: np.ndarray, fg_rgb, bg_rgb, line_h: float,
 
 
 def clean_plate(img_bgr: np.ndarray, rect: Rect, fg_rgb, bg_rgb, line_h: float, with_alpha: bool = False,
-                erase: list[Rect] | None = None):
+                erase: list[Rect] | None = None, extra: tuple | None = None):
     """Copia del fondo de `rect` (coordenadas de la imagen) sin las letras, con un margen alrededor.
 
     Devuelve (imagen BGR, rectángulo que cubre) o None si no se puede (poco contraste, zona vacía…).
     Con `with_alpha`, también la máscara de lo rellenado (0 = fondo copiado tal cual, 255 = donde había letras).
     `erase`: zonas (en coordenadas de la imagen) que se borran enteras, p. ej. el icono de la tecla.
+    `extra`: (máscara, x, y) de letras que hay que borrar aunque aún no estén (frase de una cinemática ya vista
+    que se está escribiendo: se borra ya donde van a salir sus letras, para que no se vean ni un momento).
     """
     import cv2
 
@@ -83,6 +85,15 @@ def clean_plate(img_bgr: np.ndarray, rect: Rect, fg_rgb, bg_rgb, line_h: float, 
         pad = max(2, int(line_h * 0.08))
         for ex, ey, ew, eh in erase:
             mask[max(0, ey - y0 - pad):max(0, ey - y0 + eh + pad), max(0, ex - x0 - pad):max(0, ex - x0 + ew + pad)] = 255
+    if extra is not None:
+        em, ex, ey = extra
+        mask = np.zeros(crop.shape[:2], np.uint8) if mask is None else mask
+        ox, oy = int(ex) - x0, int(ey) - y0
+        eh, ew = em.shape[:2]
+        a0, b0 = max(0, oy), max(0, ox)
+        a1, b1 = min(mask.shape[0], oy + eh), min(mask.shape[1], ox + ew)
+        if a1 > a0 and b1 > b0:
+            mask[a0:a1, b0:b1] = np.maximum(mask[a0:a1, b0:b1], em[a0 - oy:a1 - oy, b0 - ox:b1 - ox])
     if mask is None or not mask.any():
         return None
     if mask.mean() > 255 * 0.75:

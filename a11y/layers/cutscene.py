@@ -20,6 +20,7 @@ import logging
 import os
 import re
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -33,10 +34,17 @@ MIN_PREFIX_PX = 80   # (como mínimo, en píxeles del recorte: unas 8-10 letras;
                      # igual —"The…", "(I…"— se confundirían)
 MATCH = 0.86         # parecido mínimo con la frase entera (TM_CCOEFF_NORMED)
 MATCH_PREFIX = 0.92  # ... y con su principio (más estricto: es un trozo más pequeño)
+MIN_PREFIX_ARMED = 20  # con la cinemática en marcha, basta con las primeras 2-3 letras de la frase que toca
+MATCH_ARMED = 0.88
+ARMED_FOR = 8.0      # s que se sigue esperando la siguiente frase de la cinemática
+THUMB = (32, 18)     # miniatura de la pantalla para reconocer los segundos de antes de una cinemática
+LEAD_KEEP = 6.0      # s de miniaturas que se guardan
+LEAD_DIFF = 7.0      # diferencia media máxima (0-255) para dar por buena una miniatura
 MARGIN = 12          # px (del recorte) alrededor de donde salía, por si se mueve un poco
 MAX_SHOTS = 1500     # por juego
 MAX_DUR = 15.0       # s: más que esto no es lo que tarda en escribirse una frase
 ENTRIES = 40         # cinemáticas cuyo principio se vigila siempre
+MIN_CHARS = 12       # frases más cortas no se recuerdan (se confundirían con el principio de otras)
 
 
 def game_slug(game: str) -> str:
@@ -63,8 +71,10 @@ class Shot:
 class Hit:
     key: str
     rect: tuple
-    progress: float | None   # None = ya está entera
+    progress: float | None   # None = se pone entera
     style: dict
+    typing: bool = False     # el juego aún la está escribiendo
+    sid: str = ""
 
 
 class CutsceneMemory:
@@ -76,15 +86,17 @@ class CutsceneMemory:
         self._dirty = False
         self._saved_at = 0.0
         # grabación
-        self._prev: tuple | None = None           # (id, cuándo empezó) de la última frase de diálogo completa
-        self._prev_item = None
-        self._prev_small = None
-        self._prev_dur = 0.0
+        self._pending: dict | None = None         # la frase de diálogo actual (su versión más completa)
         self._run: list[str] = []
         # reproducción
         self._active: tuple[int, int] | None = None   # (cinemática, frase) reconocida por última vez
         self._started: dict[str, float] = {}           # id -> cuándo se reconoció su principio
         self._reject: dict[str, float] = {}            # id -> hasta cuándo no se reconoce (el OCR dijo otra cosa)
+        self._active_until = 0.0
+        self._masks: dict[str, np.ndarray] = {}
+        self._thumbs: deque = deque()                  # (cuándo, miniatura) de los últimos segundos
+        self.leads: dict[str, list] = {}               # cinemática -> miniaturas de los segundos de antes
+        self._run_lead: list = []
         self._load()
 
     # ------------------------------------------------------------ disco
@@ -100,6 +112,7 @@ class CutsceneMemory:
                 self.shots[sid] = Shot(d["key"], tuple(d["rect"]), tuple(d["frame"]), float(d.get("dur", 0.0)),
                                        dict(d.get("style", {})), int(d.get("seen", 1)), float(d.get("last", 0.0)))
             self.runs = [list(r) for r in data.get("runs", []) if r]
+            self.leads = {k: v for k, v in data.get("leads", {}).items() if isinstance(v, list)}
         except Exception:
             log.warning("No se pudo leer la memoria de cinemáticas de %s", self.root, exc_info=True)
 
@@ -114,7 +127,8 @@ class CutsceneMemory:
                     "shots": {sid: {"key": s.key, "rect": list(s.rect), "frame": list(s.frame), "dur": round(s.dur, 3),
                                     "style": s.style, "seen": s.seen, "last": round(s.last)}
                               for sid, s in self.shots.items()},
-                    "runs": self.runs[-400:]}
+                    "runs": self.runs[-400:],
+                    "leads": {k: v for k, v in self.leads.items() if k.split("|") in self.runs[-400:]}}
             tmp = self.root / "index.json.tmp"
             tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
             os.replace(tmp, self.root / "index.json")
@@ -123,6 +137,10 @@ class CutsceneMemory:
             log.warning("No se pudo guardar la memoria de cinemáticas", exc_info=True)
 
     def close(self) -> None:
+        p = self._pending
+        if p is not None and p["auto"]:
+            self._commit(p)
+        self._pending = None
         if self._run:
             self._close_run()
         self.save(force=True)
@@ -141,33 +159,52 @@ class CutsceneMemory:
 
     # -------------------------------------------------------- grabación
     def observe(self, items, small: np.ndarray, frame_rect: tuple, now: float, input_watch) -> None:
-        """Cada lectura del OCR. `small`: la imagen en grises a SCALE; `frame_rect`: (x, y, ancho, alto)."""
+        """Cada lectura del OCR. `small`: la imagen en grises a SCALE; `frame_rect`: (x, y, ancho, alto).
+
+        Una frase que se está escribiendo pasa por varias versiones ("The", "The night", …): se guarda solo la
+        última (la completa), cuando ya ha salido la siguiente. Si la siguiente salió sin pulsar nada, las dos son
+        parte de una cinemática."""
         if input_watch is None or not getattr(input_watch, "available", False):
             return  # sin saber si se pulsa algo no se distingue una cinemática de un diálogo normal
         done = [it for it in items if getattr(it, "role", "") == "dialogue" and it.translation and not it.live
-                and not it.stuck and it.progress is None and it.translation != it.key]
+                and not it.stuck and it.progress is None and it.translation != it.key
+                and not getattr(it, "instant", False)]
         if not done:
             return
         it = max(done, key=lambda i: i.rect[2] * i.rect[3])   # la frase principal (la más grande)
-        sid = shot_id(it.key)
-        if self._prev is not None and self._prev[0] == sid:
-            return  # sigue la misma
+        line = getattr(it, "dialog_id", "") or it.key
         started = float(getattr(it, "started", 0.0) or now)
-        dur = now - started if 0 < now - started < MAX_DUR else 0.0   # lo que ha tardado en escribirse
-        if self._prev is not None and not input_watch.pressed_since(self._prev[1]):
-            # ha cambiado sola: la de antes y esta forman parte de una cinemática
-            if not self._run:
-                self._run.append(self._prev[0])
-                self._store(self._prev_item, self._prev_small, frame_rect, self._prev_dur)
+        p = self._pending
+        if p is not None and (p["line"] == line or it.key.startswith(p["item"].key)
+                              or p["item"].key.startswith(it.key)):
+            if len(it.key) >= len(p["item"].key):   # la misma frase, más escrita: vale la última versión
+                p.update(item=it, small=small, frame=frame_rect,
+                         dur=now - p["started"] if 0 < now - p["started"] < MAX_DUR else 0.0)
+            return
+        auto = p is not None and not input_watch.pressed_since(p["started"])   # ¿ha salido sola esta?
+        if p is not None:
+            if p["auto"] or auto:
+                if not self._run:
+                    self._run_lead = self._lead_for(p["started"])   # cómo era la pantalla justo antes
+                self._commit(p)
+            if not auto and self._run:
+                self._close_run()
+        self._pending = {"line": line, "item": it, "small": small, "frame": frame_rect, "started": started,
+                         "dur": 0.0, "auto": auto}
+
+    def _commit(self, p: dict) -> None:
+        sid = shot_id(p["item"].key)
+        if len(p["item"].key) < MIN_CHARS:
+            return   # demasiado corta: se confundiría con el principio de otras
+        if not self._run or self._run[-1] != sid:
             self._run.append(sid)
-            self._store(it, small, frame_rect, dur)
-        elif self._run:
-            self._close_run()
-        self._prev, self._prev_item, self._prev_small, self._prev_dur = (sid, started), it, small, dur
+        self._store(p["item"], p["small"], p["frame"], p["dur"])
 
     def _close_run(self) -> None:
         if len(self._run) >= 2 and self._run not in self.runs:
             self.runs.append(list(self._run))
+            if self._run_lead:
+                self.leads["|".join(self._run)] = self._run_lead
             self._dirty = True
             log.info("Cinemática recordada: %d frases", len(self._run))
         self._run = []
@@ -245,11 +282,18 @@ class CutsceneMemory:
         sid = shot_id(key)
         self._reject[sid] = now + seconds
         self._started.pop(sid, None)
-        if self._active is not None and self.runs[self._active[0]][self._active[1]] == sid:
+        try:
+            if self._active is not None and self.runs[self._active[0]][self._active[1]] == sid:
+                self._active = None
+        except IndexError:
             self._active = None
 
     def watch(self, small: np.ndarray, frame_rect: tuple, now: float) -> list[Hit]:
-        """¿Está empezando a salir (o ya está) alguna frase de una cinemática recordada?"""
+        """¿Está empezando a salir (o ya está) alguna frase de una cinemática recordada?
+
+        En cuanto se reconoce, su traducción se pone ENTERA (no se va escribiendo): así da tiempo a leerla
+        mientras la del juego aún se escribe. Si la cinemática ya está en marcha (se reconoció la frase anterior
+        o los segundos de antes de que empezara), la siguiente frase se reconoce con sus primeras letras."""
         import cv2
 
         if not self.runs:
@@ -257,6 +301,7 @@ class CutsceneMemory:
         hits: list[Hit] = []
         H, W = small.shape[:2]
         seen_ids = set()
+        expected = set(self._expected(now))
         for r, i in self.candidates():
             sid = self.runs[r][i]
             if sid in seen_ids or self._reject.get(sid, 0.0) > now:
@@ -276,25 +321,99 @@ class CutsceneMemory:
             x1, y1 = min(W, rx + tw + MARGIN), min(H, ry + th + MARGIN)
             if x1 - x0 < tw or y1 - y0 < th:
                 continue
-            win = small[y0:y1, x0:x1]
-            full = float(cv2.matchTemplate(win, tpl, cv2.TM_CCOEFF_NORMED).max())
-            progress: float | None = None
+            res = cv2.matchTemplate(small[y0:y1, x0:x1], tpl, cv2.TM_CCOEFF_NORMED)
+            _, full, _, loc = cv2.minMaxLoc(res)
+            typing = False
             if full < MATCH:
-                pw = max(MIN_PREFIX_PX, int(tw * PREFIX))
+                # todavía no está entera: ¿están saliendo sus primeras letras?
+                soon = (r, i) in expected
+                pw = max(MIN_PREFIX_ARMED if soon else MIN_PREFIX_PX, int(tw * (0.0 if soon else PREFIX)))
                 if pw >= tw:
                     continue
                 pre = tpl[:, :pw]
                 if float(pre.std()) < 8:
                     continue
                 pwin = small[y0:y1, x0:min(W, rx + pw + MARGIN)]
-                if pwin.shape[1] < pw or float(cv2.matchTemplate(pwin, pre, cv2.TM_CCOEFF_NORMED).max()) < MATCH_PREFIX:
+                if pwin.shape[1] < pw:
+                    continue
+                pres = cv2.matchTemplate(pwin, pre, cv2.TM_CCOEFF_NORMED)
+                _, score, _, loc = cv2.minMaxLoc(pres)
+                if score < (MATCH_ARMED if soon else MATCH_PREFIX):
                     self._started.pop(sid, None)
                     continue
-                t0 = self._started.setdefault(sid, now)
-                progress = min(0.97, max(PREFIX, (now - t0) / shot.dur)) if shot.dur > 0 else None
-            else:
-                self._started.setdefault(sid, now)
-            self._active = (r, i)
+                typing = True
+            self._started.setdefault(sid, now)
+            self._active, self._active_until = (r, i), now + ARMED_FOR
             shot.last = time.time()
-            hits.append(Hit(shot.key, shot.rect, progress, shot.style))
+            # donde está de verdad ahora (puede haberse movido unos píxeles)
+            mx = int(round((x0 + loc[0]) / SCALE)) + frame_rect[0]
+            my = int(round((y0 + loc[1]) / SCALE)) + frame_rect[1]
+            hits.append(Hit(shot.key, (mx, my, w, h), None, shot.style, typing, sid))
         return hits
+
+    def letters_mask(self, sid: str, size: tuple[int, int]) -> np.ndarray | None:
+        """Dónde van las letras de la frase entera (a tamaño real, `size` = (ancho, alto)), para borrarlas ya
+        aunque aún no hayan salido todas."""
+        import cv2
+
+        tpl = self.template(sid)
+        if tpl is None:
+            return None
+        cached = self._masks.get(sid)
+        if cached is not None and cached.shape[1::-1] == tuple(size):
+            return cached
+        k = max(3, (tpl.shape[0] // 2) | 1)
+        local = cv2.medianBlur(tpl, k).astype(np.int16)
+        dev = np.abs(tpl.astype(np.int16) - local)
+        m = ((dev > max(18, float(np.percentile(dev, 97)) * 0.35)).astype(np.uint8)) * 255
+        m = cv2.resize(m, size, interpolation=cv2.INTER_NEAREST)
+        grow = max(2, size[1] // 14)
+        m = cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * grow + 1, 2 * grow + 1)))
+        self._masks[sid] = m
+        return m
+
+    # ----------------------------------------------- los segundos de antes
+    def note_frame(self, small: np.ndarray, now: float) -> None:
+        """Cada paso: una miniatura de la pantalla. Sirve para (1) guardar cómo es la pantalla unos segundos antes
+        de que empiece una cinemática y (2) reconocer, la próxima vez, que va a empezar."""
+        import cv2
+
+        thumb = cv2.resize(small, THUMB, interpolation=cv2.INTER_AREA).astype(np.int16)
+        self._thumbs.append((now, thumb))
+        while self._thumbs and now - self._thumbs[0][0] > LEAD_KEEP:
+            self._thumbs.popleft()
+        if self._active is not None and now < self._active_until:
+            return
+        for r, run in enumerate(self.runs):
+            lead = self.leads.get("|".join(run))
+            if not lead:
+                continue
+            for t in lead:
+                if float(np.abs(thumb - np.asarray(t, np.int16).reshape(THUMB[1], THUMB[0])).mean()) < LEAD_DIFF:
+                    self._active, self._active_until = (r, 0), now + ARMED_FOR
+                    log.info("Va a empezar una cinemática ya vista (%d frases)", len(run))
+                    for sid in run:          # se cargan ya sus recortes
+                        self.template(sid)
+                    return
+
+    def armed(self, now: float) -> bool:
+        """¿Hay una cinemática recordada en marcha (o a punto de empezar)?"""
+        return self._active is not None and now < self._active_until
+
+    def _expected(self, now: float) -> list[tuple[int, int]]:
+        """Frases que pueden salir ya en la cinemática en marcha (la actual y las dos siguientes)."""
+        if not self.armed(now):
+            return []
+        r, i = self._active
+        if r >= len(self.runs):
+            return []
+        return [(r, j) for j in range(i, min(len(self.runs[r]), i + 3))]
+
+    def _lead_for(self, started: float) -> list:
+        """Miniaturas de 1 a 4 s antes de que empezara la primera frase."""
+        out = []
+        for want in (3.0, 2.0, 1.0):
+            best = min(self._thumbs, key=lambda th: abs((started - th[0]) - want), default=None)
+            if best is not None and abs((started - best[0]) - want) < 0.6:
+                out.append(best[1].ravel().astype(int).tolist())
+        return out

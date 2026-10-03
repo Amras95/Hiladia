@@ -83,9 +83,9 @@ def test_lines_that_change_by_themselves_are_remembered_and_recognised(tmp_path)
 
     again = CutsceneMemory(tmp_path, "Ace Attorney")      # otra partida: se lee de disco
     hits = again.watch(small(scene(LINES["B"], 0.45)), fr, 200.0)
-    assert [h.key for h in hits] == [LINES["B"]] and hits[0].progress is not None   # empezando a salir
+    assert [h.key for h in hits] == [LINES["B"]] and hits[0].typing          # empezando a salir
     hits = again.watch(small(scene(LINES["B"])), fr, 200.6)
-    assert hits[0].progress is None                                                  # ya entera
+    assert not hits[0].typing                                                   # ya entera
     assert again.watch(small(scene("")), fr, 201.0) == []
     assert again.watch(small(scene(LINES["C"])), fr, 202.0) == []                    # esa no pasó sola
 
@@ -131,7 +131,8 @@ def test_pipeline_shows_a_remembered_line_before_the_ocr(tmp_path):
     res = p.step()
     assert calls == []                                   # sin esperar al OCR
     assert [(it.key, it.translation) for it in res.items] == [(LINES["B"], "Nadie oyó el disparo aquella noche.")]
-    assert res.items[0].progress is not None             # se va escribiendo al ritmo del juego
+    assert res.items[0].instant and res.items[0].progress is None   # entera de golpe, para que dé tiempo a leerla
+    assert res.items[0].style.erase_mask is not None    # y las letras que aún no han salido ya se borran
 
 
 # ------------------------------------------------------------------- teclas, colores, restos de letras
@@ -236,8 +237,63 @@ def test_ocr_wins_when_it_reads_another_sentence_where_a_cutscene_line_was_expec
     k = LINES["B"]
     p._cine_hits = {k: Hit(k, (56, 426, 560, 44), 0.5, {})}
     keys = ["Nobody heard"]                       # el principio de esa frase: es ella
-    assert p._cine_keys(keys, [(keys[0], (56, 426, 300, 44), None)]) == {k: 0.5} and keys == [k]
+    assert p._cine_keys(keys, [(keys[0], (56, 426, 300, 44), None)]) == {k: None} and keys == [k]
     keys = ["Then the lights"]                    # otra frase: manda el OCR y se deja de reconocer un rato
     assert p._cine_keys(keys, [(keys[0], (56, 426, 300, 44), None)]) == {} and keys == ["Then the lights"]
     from a11y.layers.cutscene import shot_id
     assert shot_id(k) in p.cutscenes._reject
+
+
+def _pre_scene():
+    img = scene("")
+    img[50:350, 100:500] = (40, 90, 160)   # la imagen de la cinemática antes de que salga el texto
+    return img
+
+
+def _record_with_lead(tmp_path):
+    mem = CutsceneMemory(tmp_path, "lead")
+    watch = Watch()
+    fr = (0, 0, W, H)
+    t = 96.0
+    while t < 100.0:
+        mem.note_frame(small(_pre_scene()), t)
+        t += 0.25
+    mem.observe([item(LINES["A"], 100.0)], small(scene(LINES["A"])), fr, 100.8, watch)
+    mem.observe([item(LINES["B"], 102.0)], small(scene(LINES["B"])), fr, 103.0, watch)
+    watch.last_press = 104.0
+    mem.observe([item(LINES["C"], 104.2)], small(scene(LINES["C"])), fr, 105.0, watch)
+    mem.close()
+    return fr
+
+
+def test_the_seconds_before_a_cutscene_arm_it_and_the_first_letters_are_enough(tmp_path):
+    fr = _record_with_lead(tmp_path)
+    cold = CutsceneMemory(tmp_path, "lead")
+    assert cold.watch(small(scene(LINES["A"], 0.15)), fr, 300.0) == []      # sin saber que empieza: poco texto
+    armed = CutsceneMemory(tmp_path, "lead")
+    armed.note_frame(small(_pre_scene()), 300.0)                              # la pantalla de antes de la cinemática
+    assert armed.armed(300.0)
+    hits = armed.watch(small(scene(LINES["A"], 0.15)), fr, 300.5)
+    assert [h.key for h in hits] == [LINES["A"]] and hits[0].typing          # con las primeras letras ya vale
+    hits = armed.watch(small(scene(LINES["B"], 0.15)), fr, 303.0)            # y la siguiente, igual
+    assert [h.key for h in hits] == [LINES["B"]]
+
+
+def test_letters_that_have_not_appeared_yet_are_already_erased(tmp_path):
+    from a11y.layers.cutscene import shot_id
+    from a11y.layers.plate import clean_plate
+
+    fr = _record_with_lead(tmp_path)
+    mem = CutsceneMemory(tmp_path, "lead")
+    rect = mem.shots[shot_id(LINES["A"])].rect
+    mask = mem.letters_mask(shot_id(LINES["A"]), (rect[2], rect[3]))
+    assert mask is not None and mask.shape == (rect[3], rect[2]) and 0.05 < (mask > 0).mean() < 0.9
+    part = scene(LINES["A"], 0.3)
+    plate, prect, alpha = clean_plate(part, rect, (235, 235, 235), (20, 20, 24), 34, with_alpha=True,
+                                      extra=(mask, rect[0], rect[1]))
+    full = scene(LINES["A"])
+    x, y = prect[0], prect[1]
+    region = full[y:y + plate.shape[0], x:x + plate.shape[1]].astype(int)
+    # donde van a salir las letras ya está borrado: el fondo limpio no tiene "tinta" de la frase entera
+    letters = np.abs(region - plate.astype(int)).max(axis=2) > 80
+    assert letters.sum() > 200 and (alpha[letters] > 100).mean() > 0.95
