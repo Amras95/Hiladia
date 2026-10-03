@@ -132,3 +132,34 @@ def test_font_matching_finds_the_game_font():
     m = best_match(sample, ink_h, 60, text, cands)
     assert m is not None and m.family == "DejaVu Serif" and not m.bold
     assert 0.6 < m.px_per_line < 0.9 and 85 <= m.spacing <= 120
+
+
+def test_font_matcher_runs_in_background_and_reuses_similar_styles():
+    import time
+
+    import cv2
+    from PIL import Image, ImageDraw, ImageFont
+
+    from a11y.ui.fontmatch import FontMatcher, ink_sample
+
+    path = "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"
+    if not os.path.exists(path):
+        pytest.skip("sin DejaVu Serif")
+    text = "Combined with his confession, the poor guy's goose"
+    img = Image.new("RGB", (1500, 80), (40, 40, 40))
+    ImageDraw.Draw(img).text((10, 10), text, font=ImageFont.truetype(path, 44), fill=(235, 235, 235))
+    sample, ink_h = ink_sample(cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR), (0, 0, 1500, 80),
+                               (235, 235, 235), (40, 40, 40))
+    m = FontMatcher("test", None)
+    got = []
+    m.matched.connect(lambda sig, res: got.append(res))
+    t0 = time.perf_counter()
+    m.offer("h10-fgfff-bgd", sample, ink_h, 60, text)
+    while not got and time.perf_counter() - t0 < 15:
+        app.processEvents()
+        time.sleep(0.005)
+    m.close()
+    assert got and got[0] is not None and "Serif" in got[0].family
+    assert time.perf_counter() - t0 < 5
+    assert m.get("h11-fgfff-bgd") is got[0]      # estilo parecido (mismo color): al instante
+    assert m.get("h11-fg000-bgl") is None         # otro color: se busca aparte

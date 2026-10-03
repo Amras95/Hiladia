@@ -515,6 +515,9 @@ class MainWindow(QMainWindow):
             self.tracker.stop()
             self.tracker.wait(2000)
             self.tracker = None
+        if self.font_matcher is not None:
+            self.font_matcher.close()
+            self.font_matcher = None
         w, self.worker = self.worker, None
         if w is not None:
             w.stop()
@@ -625,6 +628,8 @@ class MainWindow(QMainWindow):
 
     def _start_font_matcher(self) -> None:
         """Imitar la letra del juego: busca la fuente instalada más parecida a cada estilo de texto."""
+        if self.font_matcher is not None:
+            self.font_matcher.close()
         self.font_matcher = None
         if self.overlay is None:
             return
