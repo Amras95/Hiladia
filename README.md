@@ -230,6 +230,17 @@ las imágenes del último minuto y medio. Cuando la pantalla se queda quieta, re
 (desde unos segundos antes de que empezara), lee todas sus frases y las traduce, así que la próxima vez salen
 todas al instante.
 
+**Lo que se graba es siempre el texto del juego.** En algunos juegos o modos de captura (captura de la pantalla
+entera sin poder ocultar el overlay, «Mostrar en streams»…) la captura ve también nuestra traducción. Entonces:
+
+- mientras se graba una cinemática, la traducción se pone **justo encima del cuadro, sin tapar el inglés**: así se
+  graba la frase original entera y la siguiente frase, que sale en el mismo sitio, también se ve;
+- lo que dibujamos nosotros no cuenta nunca: ni se graba como recorte ni el repaso lo lee como si fuera del juego;
+- la próxima vez que pase la cinemática la traducción va **encima**, desde las primeras letras, y se mantiene lo
+  que la frase duró en pantalla la otra vez (debajo de nuestra traducción ya no se puede ver el inglés), hasta que
+  sale la siguiente;
+- si pulsas un botón para avanzar, la app quita un instante su traducción para ver la frase nueva que hay debajo.
+
 **Panel de subtítulos** (*Ajustes → Apariencia*): las últimas frases traducidas se quedan un rato más, quietas a la
 derecha, a la izquierda o abajo, para leerlas con calma aunque el juego vaya muy rápido.
 

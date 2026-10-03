@@ -87,6 +87,7 @@ class TranslatedItem:
     progress: float | None = None  # texto a medio escribir de una frase ya vista: parte escrita (0..1)
     instant: bool = False     # se pone entera de golpe (frase de una cinemática ya vista)
     provisional: bool = False  # traducción rápida; la buena está llegando (se espera un momento a ponerla)
+    aside: tuple | None = None  # dónde dibujarla SIN tapar el original (cinemática grabándose y la captura nos ve)
 
 
 _TITLE_TOKEN = re.compile(r"[^\W_]+")
@@ -814,6 +815,8 @@ class TranslationPipeline:
         self._dense_until = 0.0                   # hasta cuándo se lee a resolución completa (mucho texto pequeño)
         self._style_memo: dict[str, tuple] = {}   # clave -> (firma, letra, fondo, alto) de la primera lectura
         self._overlay_in_capture = 0.0            # cuándo se vio por última vez nuestra traducción en la captura
+        self._drawn_at: dict[str, float] = {}     # clave -> desde cuándo está puesta su traducción
+        self._drawn_boxes: dict[str, tuple] = {}  # clave -> (dónde se dibujó, al lado?, última vez)
         self._cine_prev: set = set()
         self._cine_since = 0.0
         self._mark_memo: dict[str, tuple] = {}    # texto sin marcas -> (clave con marcas, colores)
@@ -844,6 +847,47 @@ class TranslationPipeline:
         if prev is None or prev.shape != small.shape:
             return True
         return changed_amount(prev, small, self.CELL) >= self.cfg.change_threshold
+
+    SELF_SEEN_HOLD = 20.0   # s que se sigue dando por hecho que la captura ve nuestra traducción tras verla
+
+    def _sees_self(self, now: float) -> bool:
+        """¿Puede la captura estar viendo nuestras propias traducciones?"""
+        return self.filter_own_output or now - self._overlay_in_capture < self.SELF_SEEN_HOLD
+
+    DRAWN_LINGER = 1.5   # s que el overlay puede seguir enseñando una traducción que ya no se manda (se desvanece)
+
+    def _drawn_regions(self, now: float) -> list[tuple]:
+        """Dónde está (o acaba de estar) dibujada nuestra traducción, si la captura puede verla (si no, vacío: lo que
+        se captura es siempre el juego). Ahí la imagen enseña nuestro español, no el texto original: no vale para
+        grabar."""
+        if not self._sees_self(now):
+            return []
+        return [box for box, _aside, t in self._drawn_boxes.values() if now - t < self.DRAWN_LINGER]
+
+    def _place_aside(self, items: list, frame: Frame, now: float) -> None:
+        """Cinemática grabándose (las frases pasan solas) con una captura que ve nuestra traducción: si la pusiéramos
+        encima, taparía el inglés que se está grabando (y la frase siguiente, que sale debajo, no se vería). Manda el
+        texto del juego: la traducción se pone justo encima (o debajo) del original, sin taparlo. La próxima vez que
+        pase la cinemática ya se pone encima, entera y sin esperar al inglés."""
+        for it in items:
+            it.aside = None
+        if self.cutscenes is None or not self._sees_self(now) or not self._unattended(now):
+            return
+        top, bottom = frame.top, frame.top + frame.image.shape[0]
+        taken = [it.rect for it in items]
+        for it in items:
+            if (not it.translation or it.translation == it.key or it.instant or it.stuck
+                    or not (it.role == "dialogue" or is_dialogue(it.key, it.style.lines if it.style else 1))):
+                continue
+            x, y, w, h = it.rect
+            gap = max(6, int(h) // 4)
+            above, below = (x, y - h - gap, w, h), (x, y + h + gap, w, h)
+            ok = [r for r in (above, below) if r[1] >= top + 2 and r[1] + r[3] <= bottom - 2]
+            free = [r for r in ok if not any(_rect_overlap(r, o) > 0.2 for o in taken)]
+            spot = (free or ok or [None])[0]
+            if spot is not None:
+                it.aside = spot
+                taken.append(spot)
 
     def _is_own_output(self, text: str) -> bool:
         """¿Es una traducción nuestra que el OCR ha leído en pantalla? (exacta o casi: el OCR cambia letras)"""
@@ -945,6 +989,23 @@ class TranslationPipeline:
             if x1 > x0 and y1 > y0:
                 frame.image[y0:y1, x0:x1] = 0
 
+    def _mask_aside(self, frame: Frame) -> None:
+        """La traducción que se puso al lado del original (cinemática grabándose con una captura que nos ve) se
+        tapa en la imagen antes de leerla: si no, el OCR la juntaría con la frase del juego de debajo en un solo
+        párrafo ("La noche del… The night of…") y no se grabaría bien ninguna de las dos."""
+        now = time.monotonic()
+        boxes = [box for box, aside, t in self._drawn_boxes.values() if aside and now - t < self.DRAWN_LINGER]
+        if not boxes:
+            return
+        if not frame.image.flags.writeable:
+            frame.image = frame.image.copy()
+        H, W = frame.image.shape[:2]
+        for x, y, w, h in boxes:
+            x0, y0 = max(0, x - frame.left), max(0, y - frame.top)
+            x1, y1 = min(W, x + w - frame.left), min(H, y + h - frame.top)
+            if x1 > x0 and y1 > y0:
+                frame.image[y0:y1, x0:x1] = 0
+
     def _drop_own_output(self, detected: list) -> list:
         """La captura está viendo nuestras propias traducciones (pasa con algunos juegos y modos de pantalla
         completa, o con «Mostrar en streams»). Lo que se lee en español es nuestro: no se vuelve a traducir (si
@@ -959,7 +1020,16 @@ class TranslationPipeline:
         self._overlay_in_capture = time.monotonic()
         out = [d for d in detected if d not in own]
         have = {normalize(d[0]) for d in out}
+        watch = self.input_watch
+        now = time.monotonic()
         for it in self._last_items:
+            if it.instant and it.key not in (self._cine_hits or {}):
+                continue   # frase de cinemática que ya ha terminado (lo que se lee ahí es solo nuestro español)
+            if (watch is not None and getattr(watch, "available", False)
+                    and watch.pressed_since(self._drawn_at.get(it.key, now))):
+                # el jugador ha pulsado desde que se puso: debajo puede haber ya otra frase. Se quita un momento
+                # para ver el texto del juego (si sigue siendo la misma, vuelve a ponerse al instante, de la caché)
+                continue
             if it.key not in have and any(_rect_overlap(it.rect, d[1]) > 0.4 for d in own):
                 out.append((it.key, it.rect, it.style))
                 have.add(it.key)
@@ -1273,6 +1343,7 @@ class TranslationPipeline:
             return StepResult(status="La fuente no está disponible (¿ventana minimizada o cerrada?)")
         self._apply_mask(frame)
         self._mask_toasts(frame)   # avisos de Steam & co. ya vistos: ni se leen ni cuentan como cambio
+        self._mask_aside(frame)    # nuestra traducción puesta al lado del original (si la captura la ve)
         upgraded = self.service.pop_upgrades()  # traducciones mejores llegadas en segundo plano
         if upgraded and self.community is not None:
             self.community.note(upgraded)  # la buena también se comparte (sustituye a la rápida)
@@ -1293,19 +1364,23 @@ class TranslationPipeline:
             self._watch_mouths(frame)
         cine_small = None
         self._cine_hits = {}
+        covered: list[tuple] = []
         if changed:
             self._last_change_t = time.monotonic()
         if self.cutscenes is not None:
             cine_small = self._cine_gray(frame)
             now0 = time.monotonic()
+            # Si la captura ve nuestra traducción, lo que hay debajo de ella no es el texto del juego: ni se graba ni
+            # se repasa (manda el inglés que se vio antes de ponerla)
+            covered = self._drawn_regions(now0)
             self.cutscenes.note_frame(cine_small, now0)
             self.cutscenes.tick(now0)
             if changed:   # se guarda la imagen por si luego resulta ser una cinemática que hay que repasar
                 self.cutscenes.keep_frame(frame.image, (frame.left, frame.top, frame.image.shape[1],
-                                                        frame.image.shape[0]), now0)
-            if changed or self.cutscenes.armed(now0):
+                                                        frame.image.shape[0]), now0, covered)
+            if changed or self.cutscenes.armed(now0) or any(it.instant for it in self._last_items):
                 # Cinemática ya vista: la frase que empieza a salir se reconoce por su recorte (sin esperar al OCR)
-                injected = self._cine_watch(frame, cine_small)
+                injected = self._cine_watch(frame, cine_small, covered)
                 if injected is not None:
                     return injected
         pending = [it for it in self._last_items if it.translation is None and not it.stuck]
@@ -1315,6 +1390,7 @@ class TranslationPipeline:
             # El texto que sigue igual en pantalla ya es estable: se registra (glosario y editor de fans).
             self._seen = {k: max(v + 1, self.cfg.stability_passes) for k, v in self._seen.items()}
             learned = self._observe_stable([it.key for it in self._last_items])
+            self._note_drawn(self._last_items, time.monotonic())   # sigue dibujado lo mismo
             self._offline_step(time.monotonic())   # pantalla quieta: se aprovecha para repasar cinemáticas
             return StepResult(learned=learned, live_note=self.live_note, items=list(self._last_items),
                               upgrade_error=self.service.upgrade_error, source_rect=frame.source_rect, changed=False,
@@ -1434,6 +1510,7 @@ class TranslationPipeline:
             # las frases de la cinemática reconocidas mandan: entera, en su sitio, sin que el OCR la cambie
             items = self._with_cine(items)
         result.items = items
+        self._place_aside(result.items, frame, now)
         if self.make_plates:
             self._attach_plates(result.items, frame)
         if self.track_templates and changed:
@@ -1460,12 +1537,30 @@ class TranslationPipeline:
         if self.cutscenes is not None and changed:
             try:  # se aprende de las frases que pasan solas (cinemáticas) para la próxima vez
                 self.cutscenes.observe(result.items, cine_small if cine_small is not None else self._cine_gray(frame),
-                                       result.frame_rect, tnow, self.input_watch)
+                                       result.frame_rect, tnow, self.input_watch, covered)
                 self.cutscenes.save()
             except Exception:
                 log.debug("Memoria de cinemáticas: fallo al aprender", exc_info=True)
+        self._note_drawn(result.items, tnow)
         self._last_items = result.items
         return result
+
+    def _note_drawn(self, items: list, now: float) -> None:
+        drawn = [it for it in items if it.translation and it.translation != it.key and not it.stuck]
+        self._drawn_at = {it.key: self._drawn_at.get(it.key, now) for it in drawn}
+        for it in drawn:
+            x, y, w, h = it.aside or it.rect
+            pad = max(3, int(h) // 10)
+            box = (x - pad, y - pad, w + 2 * pad, h + 2 * pad)
+            if it.aside:   # el overlay puede ensancharla (hasta 1,6 veces) si la traducción no cabe
+                box = (x - pad, y - pad, int(w * 1.6) + 2 * pad, int(h * 1.15) + 2 * pad)
+            plate = None if it.aside else self._plates.get(it.key)
+            if plate is not None and len(plate) > 2 and plate[2] is not None and len(plate[2]) == 4:
+                px, py, pw, ph = (int(v) for v in plate[2])
+                x0, y0 = min(box[0], px), min(box[1], py)
+                box = (x0, y0, max(box[0] + box[2], px + pw) - x0, max(box[1] + box[3], py + ph) - y0)
+            self._drawn_boxes[it.key] = (box, bool(it.aside), now)
+        self._drawn_boxes = {k: v for k, v in self._drawn_boxes.items() if now - v[2] < self.DRAWN_LINGER}
 
     # ------------------------------------------------------------ cinemáticas
     def _offline_step(self, now: float) -> None:
@@ -1497,7 +1592,8 @@ class TranslationPipeline:
         from .cutscene import MIN_CHARS, SCALE
         from .speech import is_dialogue
 
-        t, jpg, fr = job["frames"][job["i"]]
+        t, jpg, fr, *rest = job["frames"][job["i"]]
+        covered = rest[0] if rest else ()
         job["i"] += 1
         img = cv2.imdecode(jpg, cv2.IMREAD_COLOR)
         if img is None:
@@ -1507,10 +1603,33 @@ class TranslationPipeline:
                            interpolation=cv2.INTER_AREA)
         for text, rect, st in self._ocr(frame):
             k = normalize(text)
-            if len(k) >= MIN_CHARS and is_dialogue(k, st.lines if st is not None else 1):
-                job["found"].append((t, k, rect, st, small, tuple(fr)))
+            if 2 <= len(k) < MIN_CHARS and not any(_rect_overlap(rect, c) > 0.2 for c in covered):
+                job.setdefault("short", []).append((t, k, rect))   # primeras letras: cuándo empezó a salir
+            if len(k) < MIN_CHARS or not is_dialogue(k, st.lines if st is not None else 1):
+                continue
+            # Solo el texto del juego: lo que estaba debajo de nuestra traducción (si la captura la veía) y lo que ya
+            # está en español (nuestra traducción leída por el OCR) no es una frase de la cinemática
+            if any(_rect_overlap(rect, c) > 0.2 for c in covered):
+                continue
+            if (self._is_own_output(k) or already_in(plain_text(k), self.cfg.target_lang, self.cfg.source_lang)
+                    or self._contains_own(k)):
+                continue
+            job["found"].append((t, k, rect, st, small, tuple(fr)))
+
+    def _contains_own(self, text: str) -> bool:
+        """¿Lleva dentro una traducción nuestra? (el OCR la juntó con el texto del juego: "La noche del… Nobody")"""
+        low = _MARKER.sub(" ", plain_text(text)).lower()
+        recent = [v for k, v in list(self._translations.items())[-400:] if v != k and len(v) >= 12]
+        for v in recent:
+            v = _MARKER.sub(" ", plain_text(v)).lower()
+            m = SequenceMatcher(None, low, v, autojunk=False).find_longest_match(0, len(low), 0, len(v))
+            if m.size >= max(12, int(0.6 * len(v))):
+                return True
+        return False
 
     def _offline_finish(self, job: dict) -> None:
+        from .cutscene import BACKLOG_EVERY
+
         lines: list[dict] = []
         for t, k, rect, st, small, fr in sorted(job["found"], key=lambda f: f[0]):
             for ln in reversed(lines[-6:]):
@@ -1537,14 +1656,27 @@ class TranslationPipeline:
                 self.cutscenes.jobs.append(job)   # se vuelve a intentar más tarde
                 self._offline_job = None
                 return
+        times = sorted(f[0] for f in job["frames"])
+        for ln in lines:
+            # empezó a salir antes de tener MIN_CHARS letras: sus primeras letras ("The", "The ni") ya estaban
+            starts = [t for t, k, r in job.get("short", ())
+                      if ln["t"] - 4.0 <= t < ln["t"] and _rect_overlap(r, ln["rect"]) > 0.3
+                      and ln["key"].startswith(k[: max(1, len(k) - 1)])]
+            if starts:
+                ln["t"] = min(starts)
         done = []
+        for ln in lines:
+            # lo que estuvo en pantalla: hasta la primera imagen guardada en la que ya no estaba (se guardan cuando
+            # la pantalla cambia, y que se vaya la frase es un cambio)
+            after = next((t for t in times if t > ln["t_last"] + 1e-6), ln["t_last"] + BACKLOG_EVERY)
+            ln["shown"] = after - ln["t"]
         for ln in lines:
             tr = self._translations.get(ln["key"])
             if not tr or tr == ln["key"]:
                 continue
             item = TranslatedItem(ln["key"], ln["key"], tr, ln["rect"], ln["st"], role="dialogue")
             done.append({"item": item, "small": ln["small"], "frame": ln["frame"], "t": ln["t"],
-                         "dur": max(0.0, ln["t_full"] - ln["t"])})
+                         "dur": max(0.0, ln["t_full"] - ln["t"]), "shown": ln["shown"]})
         self.cutscenes.apply_offline(job, done)
         self._offline_job = None
 
@@ -1556,14 +1688,14 @@ class TranslationPipeline:
         gray = cv2.cvtColor(np.ascontiguousarray(frame.image[..., :3]), cv2.COLOR_BGR2GRAY)
         return cv2.resize(gray, None, fx=SCALE, fy=SCALE, interpolation=cv2.INTER_AREA)
 
-    def _cine_watch(self, frame: Frame, small: np.ndarray) -> StepResult | None:
+    def _cine_watch(self, frame: Frame, small: np.ndarray, covered: list | None = None) -> StepResult | None:
         """Frases de cinemáticas recordadas que están saliendo ahora: se pone ya su traducción guardada, ENTERA,
         y se borran ya las letras del juego (también las que aún no han salido). Mientras se reconozcan no hace
         falta OCR; cada segundo se lee igualmente para comprobar que no es otra frase."""
         frame_rect = (frame.left, frame.top, frame.image.shape[1], frame.image.shape[0])
         now = time.monotonic()
         try:
-            hits = self.cutscenes.watch(small, frame_rect, now)
+            hits = self.cutscenes.watch(small, frame_rect, now, covered or ())
         except Exception:
             log.debug("Memoria de cinemáticas: fallo al buscar", exc_info=True)
             hits = []
@@ -1572,7 +1704,13 @@ class TranslationPipeline:
             self._translations.update(self.service.cached(missing))
         had = bool(self._cine_prev)
         self._cine_hits = {h.key: h for h in hits if self._translations.get(h.key)}
+        released = self._cine_prev - set(self._cine_hits)
         self._cine_prev = set(self._cine_hits)
+        if released:
+            # Frase de la cinemática que ya ha terminado: se quita ya. Si la captura nos ve, debajo de nuestra
+            # traducción no se ve si el juego cambió (la imagen parece quieta): se vuelve a leer lo que hay.
+            self._last_items = [it for it in self._last_items if not (it.instant and it.key in released)]
+            self._last_small = None
         if not self._cine_hits:
             return None   # sin frases reconocidas: lectura normal
         if not had:
@@ -1584,6 +1722,7 @@ class TranslationPipeline:
             self._attach_plates(items, frame)
         if self.track_templates:
             self._attach_templates(items, frame)
+        self._note_drawn(items, now)
         self._last_items = items
         return StepResult(items=items, changed=True, source_rect=frame.source_rect, live_note=self.live_note,
                           capture_method=getattr(self.grabber, "using", ""), frame_rect=frame_rect,
@@ -1779,8 +1918,8 @@ class TranslationPipeline:
         keep = {}
         for it in items:
             st = it.style
-            if it.translation is None or st is None:
-                continue
+            if it.translation is None or st is None or it.aside:
+                continue   # (puesta al lado del original: no lo tapa, no hace falta su fondo)
             region = it.rect
             for ix, iy, iw, ih in (st.inline_rects if st.inline_imgs else ()):
                 # los iconos de dentro de la frase pueden ser más altos que las letras: también se borran enteros

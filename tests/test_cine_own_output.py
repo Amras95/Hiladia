@@ -1,0 +1,254 @@
+"""Cinemáticas cuando la captura ve nuestra propia traducción: se graba el inglés del juego (nunca nuestro
+español) y, al repetirse, la frase traducida se mantiene aunque debajo ya no se pueda ver el inglés."""
+from __future__ import annotations
+
+import os
+import time
+import tempfile
+
+import numpy as np
+import pytest
+
+os.environ.setdefault("A11Y_DATA_DIR", tempfile.mkdtemp())
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import cv2  # noqa: E402
+from PIL import Image, ImageDraw  # noqa: E402
+
+from a11y.config import TranslationConfig  # noqa: E402
+from a11y.layers.cutscene import SCALE, STICKY, CutsceneMemory, shot_id  # noqa: E402
+from a11y.layers.translation import TextStyle, TranslatedItem, TranslationPipeline  # noqa: E402
+from a11y.translate import TranslationService, Translator  # noqa: E402
+
+from tests.test_cutscenes import LINES, H, W, Watch, _font, item, scene, small  # noqa: E402
+
+RECT = (56, 426, 560, 44)
+SPANISH = {"A": "La noche del asesinato hacía mucho frío.", "B": "Nadie oyó el disparo aquella noche."}
+
+
+def ours_over(english: str, spanish: str) -> np.ndarray:
+    """Lo que ve la captura cuando no puede ocultar el overlay: nuestra placa y el español encima del inglés."""
+    img = Image.fromarray(scene(english)[:, :, ::-1].copy())
+    d = ImageDraw.Draw(img)
+    d.rectangle((RECT[0], RECT[1], RECT[0] + RECT[2] + 40, RECT[1] + RECT[3]), fill=(20, 20, 24))
+    d.text((60, 430), spanish, font=_font(), fill=(255, 255, 255))
+    return np.ascontiguousarray(np.array(img)[:, :, ::-1])
+
+
+def crop(sm: np.ndarray, rect=RECT) -> np.ndarray:
+    x, y, w, h = (int(v * SCALE) for v in rect)
+    return sm[y:y + h, x:x + w]
+
+
+def similar(a: np.ndarray, b: np.ndarray) -> float:
+    return float(cv2.matchTemplate(a, b, cv2.TM_CCOEFF_NORMED).max())
+
+
+class Tr(Translator):
+    name = "t"
+
+    def translate_many(self, texts, s, t):
+        return ["ES " + x for x in texts]
+
+
+def test_recording_keeps_the_english_and_ignores_our_translation_drawn_on_top(tmp_path):
+    mem = CutsceneMemory(tmp_path, "aa")
+    watch = Watch()
+    fr = (0, 0, W, H)
+    t = 100.0
+    mem.observe([item(LINES["A"], t)], small(scene(LINES["A"])), fr, t + 0.5, watch)
+    # ya está traducida y la captura ve nuestro español encima: esa imagen no vale para grabar
+    mem.observe([item(LINES["A"], t)], small(ours_over(LINES["A"], SPANISH["A"])), fr, t + 1.2, watch,
+                covered=[RECT])
+    mem.observe([item(LINES["B"], t + 3)], small(scene(LINES["B"])), fr, t + 3.5, watch)
+    watch.last_press = t + 5
+    mem.observe([item(LINES["C"], t + 5.5)], small(scene(LINES["C"])), fr, t + 6.0, watch)
+    mem.close()
+    tpl = mem.template(shot_id(LINES["A"]))
+    assert tpl is not None
+    english = crop(small(scene(LINES["A"])))
+    ours = crop(small(ours_over(LINES["A"], SPANISH["A"])))
+    assert similar(english, tpl) > 0.97 > similar(ours, tpl)         # el recorte es el inglés del juego
+    assert abs(mem.shots[shot_id(LINES["A"])].shown - 3.0) < 0.01     # y lo que duró en pantalla
+    # la próxima vez se reconoce por el inglés
+    again = CutsceneMemory(tmp_path, "aa")
+    assert [h.key for h in again.watch(small(scene(LINES["A"])), fr, 500.0)] == [LINES["A"]]
+
+
+def test_a_new_line_read_under_our_translation_is_not_recorded_from_that_frame(tmp_path):
+    mem = CutsceneMemory(tmp_path, "aa2")
+    watch = Watch()
+    fr = (0, 0, W, H)
+    mem.observe([item(LINES["A"], 1.0)], small(scene(LINES["A"])), fr, 1.5, watch)
+    # en esta imagen la frase B sale debajo de nuestra traducción de A: el OCR lee una mezcla, no se usa
+    mixed = item("Nobody heard la noche del asesinato", 3.0)
+    mem.observe([mixed], small(ours_over(LINES["B"], SPANISH["A"])), fr, 3.1, watch, covered=[RECT])
+    mem.observe([item(LINES["B"], 3.0)], small(scene(LINES["B"])), fr, 3.4, watch)   # ya limpia
+    mem.tick(20.0)
+    keys = [mem.shots[s].key for r in mem.runs for s in r]
+    assert keys == [LINES["A"], LINES["B"]]
+    assert similar(crop(small(scene(LINES["B"]))), mem.template(shot_id(LINES["B"]))) > 0.97
+
+
+def test_the_backlog_keeps_the_last_image_of_each_moment_and_where_we_were_drawing(tmp_path):
+    mem = CutsceneMemory(tmp_path, "b")
+    fr = (0, 0, W, H)
+    mem.keep_frame(scene(LINES["A"], 0.3), fr, 10.0)
+    mem.keep_frame(scene(LINES["A"], 0.6), fr, 10.1)
+    mem.keep_frame(scene(LINES["A"], 1.0), fr, 10.2, covered=[(1, 2, 3, 4)])   # la más escrita del tramo
+    mem.keep_frame(scene(LINES["B"], 0.5), fr, 10.6)
+    mem.jobs.append({"run": ["x", "y"], "t0": 0.0, "t1": 20.0})
+    job = mem.take_job()
+    assert [round(f[0], 1) for f in job["frames"]] == [10.2, 10.6]
+    assert job["frames"][0][3] == ((1, 2, 3, 4),) and job["frames"][1][3] == ()
+    img = cv2.imdecode(job["frames"][0][1], cv2.IMREAD_COLOR)
+    assert float(np.abs(img.astype(int) - scene(LINES["A"], 1.0).astype(int)).mean()) < 3
+
+
+def test_the_review_does_not_read_our_spanish_as_a_line_of_the_cutscene(tmp_path):
+    from a11y.ocr import create_ocr
+
+    try:
+        ocr = create_ocr("auto", "en")
+    except Exception:
+        pytest.skip("sin OCR")
+    mem = CutsceneMemory(tmp_path, "rev")
+    fr = (0, 0, W, H)
+    t = 10.0
+    frames = [(scene(LINES["A"], 0.5), ()), (scene(LINES["A"]), ()),
+              (ours_over(LINES["A"], SPANISH["A"]), (RECT,)),      # nuestra traducción, sabiendo dónde está
+              (ours_over(LINES["A"], SPANISH["A"]), ()),           # ... y sin saberlo (se nota que es español)
+              (scene(LINES["B"], 0.5), ()), (scene(LINES["B"]), ()),
+              (ours_over(LINES["B"], SPANISH["B"]), ())]
+    for img, cov in frames:
+        mem.keep_frame(img, fr, t, cov)
+        t += 0.5
+    mem.jobs.append({"run": [shot_id(LINES["A"]), shot_id(LINES["B"])], "t0": 9.0, "t1": t})
+    mem.runs.append([shot_id(LINES["A"]), shot_id(LINES["B"])])
+    p = TranslationPipeline(None, ocr, TranslationService(Tr(), None, "en", "es"),
+                            TranslationConfig(source_lang="en", target_lang="es"))
+    p.cutscenes = mem
+    now = 1000.0
+    for _ in range(30):
+        p._offline_step(now)
+        now += 1.0
+        if not mem.jobs and p._offline_job is None:
+            break
+    keys = [mem.shots[s].key for s in mem.runs[0]]
+    assert keys == [LINES["A"], LINES["B"]]
+    assert not any("noche" in s.key.lower() for s in mem.shots.values())
+    tpl = mem.template(shot_id(LINES["A"]))
+    assert similar(crop(small(scene(LINES["A"]))), tpl) > 0.95
+
+
+def test_replay_keeps_the_translation_while_the_capture_only_sees_our_spanish(tmp_path):
+    mem = CutsceneMemory(tmp_path, "rep")
+    watch = Watch()
+    fr = (0, 0, W, H)
+    mem.observe([item(LINES["A"], 1.0)], small(scene(LINES["A"])), fr, 1.5, watch)
+    mem.observe([item(LINES["B"], 4.0)], small(scene(LINES["B"])), fr, 4.5, watch)   # A estuvo 3 s
+    mem.tick(20.0)
+    assert mem.runs
+
+    t = 100.0
+    assert [h.key for h in mem.watch(small(scene(LINES["A"])), fr, t)] == [LINES["A"]]
+    dirty = small(ours_over(LINES["A"], SPANISH["A"]))
+    # ya se ve nuestro español: no se puede comprobar el inglés, pero la frase sigue lo que duró la otra vez
+    for dt in (0.2, STICKY + 0.4, 2.5):
+        assert [h.key for h in mem.watch(dirty, fr, t + dt, covered=[RECT])] == [LINES["A"]]
+    assert mem.watch(dirty, fr, t + 3.3, covered=[RECT]) == []   # y luego se suelta (sale la siguiente)
+    # sin saber que la captura nos ve, se comporta como siempre (no se queda puesta a ciegas)
+    mem2 = CutsceneMemory(tmp_path, "rep")
+    assert mem2.watch(small(scene(LINES["A"])), fr, t) != []
+    assert mem2.watch(dirty, fr, t + STICKY + 0.4) == []
+
+
+def test_drawn_regions_only_when_the_capture_can_see_us():
+    p = TranslationPipeline(None, None, TranslationService(Tr(), None, "en", "es"), TranslationConfig())
+    st = TextStyle((20, 20, 24), (235, 235, 235), 34)
+    p._last_items = [TranslatedItem("Hello there friend", "Hello there friend", "Hola, amigo", RECT, st),
+                     TranslatedItem("Untranslated", "Untranslated", None, (0, 0, 50, 20), st)]
+    p._note_drawn(p._last_items, 1000.0)
+    assert p._drawn_regions(1000.0) == []          # la captura no nos ve: todo lo capturado es del juego
+    p.filter_own_output = True
+    regions = p._drawn_regions(1000.5)
+    assert p._drawn_regions(1000.0 + p.DRAWN_LINGER + 0.1) == []   # ya no se dibuja (ni se desvanece)
+    assert len(regions) == 1 and regions[0][0] < RECT[0] and regions[0][2] > RECT[2]
+
+
+class Unattended(Watch):
+    def __init__(self):
+        super().__init__()
+        self.last_press = -1e9   # nadie pulsa nada: el texto pasa solo (cinemática)
+
+
+def _pipeline(tmp_path, sees_us: bool):
+    p = TranslationPipeline(None, None, TranslationService(Tr(), None, "en", "es"),
+                            TranslationConfig(source_lang="en", target_lang="es"))
+    p.cutscenes = CutsceneMemory(tmp_path, "aside")
+    p.input_watch = Unattended()
+    p.filter_own_output = sees_us
+    return p
+
+
+def test_while_recording_the_translation_goes_beside_the_english_when_the_capture_sees_it(tmp_path):
+    from a11y.capture import Frame
+
+    frame = Frame(scene(LINES["A"]), 0, 0, (0, 0, W, H))
+    st = TextStyle((20, 20, 24), (235, 235, 235), 34)
+    for sees_us in (False, True):
+        p = _pipeline(tmp_path, sees_us)
+        it = TranslatedItem(LINES["A"], LINES["A"], SPANISH["A"], RECT, st, role="dialogue")
+        p._place_aside([it], frame, 1000.0)
+        if not sees_us:
+            assert it.aside is None            # la captura no nos ve: se pone encima, como siempre
+            continue
+        assert it.aside is not None
+        x, y, w, h = it.aside
+        assert y + h <= RECT[1] and (x, w, h) == (RECT[0], RECT[2], RECT[3])   # justo encima, sin tapar el inglés
+        # la captura la ve: se tapa en la imagen antes de leer, para que el OCR no la junte con la frase del juego
+        p._note_drawn([it], time.monotonic())
+        img = ours_over(LINES["A"], SPANISH["A"]).copy()
+        img[y:y + h, x:x + w] = 255
+        f2 = Frame(img, 0, 0, (0, 0, W, H))
+        p._mask_aside(f2)
+        assert int(f2.image[y + h // 2, x + w // 2].max()) == 0
+        assert int(f2.image[RECT[1] + RECT[3] // 2, :].max()) > 200      # el texto del juego sigue ahí
+        assert any(_ov(r, it.aside) > 0.5 for r in p._drawn_regions(time.monotonic()))
+        assert not any(_ov(r, RECT) > 0.2 for r in p._drawn_regions(time.monotonic()))
+
+
+def test_an_ended_cutscene_line_is_removed_even_if_the_capture_only_sees_our_spanish(tmp_path):
+    from a11y.capture import Frame
+
+    p = _pipeline(tmp_path, True)
+    st = TextStyle((20, 20, 24), (235, 235, 235), 34)
+    p._last_items = [TranslatedItem(LINES["A"], LINES["A"], SPANISH["A"], RECT, st, role="dialogue", instant=True)]
+    p._translations[LINES["A"]] = SPANISH["A"]
+    p._cine_prev = {LINES["A"]}
+    p._last_small = np.zeros((10, 10), np.uint8)
+    p.cutscenes.watch = lambda *a, **k: []          # la frase ya no se mantiene (duró lo que la otra vez)
+    frame = Frame(ours_over(LINES["A"], SPANISH["A"]), 0, 0, (0, 0, W, H))
+    assert p._cine_watch(frame, small(frame.image), [RECT]) is None
+    assert p._last_items == [] and p._last_small is None   # se quita y se vuelve a mirar qué hay debajo
+
+
+def test_after_a_press_the_app_looks_under_its_own_translation(tmp_path):
+    p = _pipeline(tmp_path, True)
+    st = TextStyle((20, 20, 24), (235, 235, 235), 34)
+    old = TranslatedItem(LINES["A"], LINES["A"], SPANISH["A"], RECT, st, role="dialogue")
+    p._translations[LINES["A"]] = SPANISH["A"]
+    p._last_items = [old]
+    now = time.monotonic()
+    p._note_drawn([old], now - 1.0)
+    read = [(SPANISH["A"], RECT, st)]                 # la captura ve nuestro español
+    p.input_watch.last_press = now - 2.0             # (pulsó antes de que se pusiera)
+    assert [d[0] for d in p._drop_own_output(read)] == [LINES["A"]]   # sigue la frase de debajo
+    p.input_watch.last_press = now - 0.5             # ha pulsado después: debajo puede haber otra frase
+    assert p._drop_own_output(read) == []            # se quita un momento para ver el texto del juego
+
+
+def _ov(a, b):
+    from a11y.layers.translation import _rect_overlap
+
+    return _rect_overlap(a, b)

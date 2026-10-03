@@ -47,6 +47,7 @@ class SubtitleLog(QWidget):
         self.font_family, self.font_size = font_family, font_size
         self.lines: list[_Line] = []
         self._game: tuple[int, int, int, int] | None = None
+        self.excluded = False   # True si Windows lo oculta de las capturas (la app no lo ve al leer la pantalla)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setWindowTitle("Subtítulos")
@@ -108,7 +109,7 @@ class SubtitleLog(QWidget):
         super().showEvent(event)
         if IS_WINDOWS:
             hwnd = int(self.winId())
-            win32.exclude_from_capture(hwnd)
+            self.excluded = bool(win32.exclude_from_capture(hwnd))
             win32.make_noactivate(hwnd)
             win32.force_topmost(hwnd)
 

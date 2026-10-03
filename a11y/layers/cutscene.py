@@ -11,6 +11,9 @@ traducción guardada, escribiéndose al mismo ritmo que el juego.
   cuenta). Ver ``platform/input_watch.py``.
 - Los recortes se quedan en este ordenador (carpeta de datos de la app → cinematicas); nunca se suben.
 - Solo se guardan frases ya traducidas: el texto y su traducción siguen en la caché de traducciones.
+- Lo que se graba es siempre el texto ORIGINAL del juego. Si la captura llega a ver nuestra propia traducción
+  (captura de pantalla sin poder ocultar el overlay, «Mostrar en streams»…), las zonas donde estaba dibujada
+  (`covered`) no cuentan: ni se graban sus recortes ni el repaso lee lo que hay en ellas.
 """
 from __future__ import annotations
 
@@ -50,6 +53,7 @@ MAX_DUR = 15.0       # s: más que esto no es lo que tarda en escribirse una fra
 ENTRIES = 40         # cinemáticas cuyo principio se vigila siempre
 RUN_IDLE = 8.0       # s sin frases nuevas: la cinemática ha terminado
 MIN_CHARS = 12       # frases más cortas no se recuerdan (se confundirían con el principio de otras)
+MAX_SHOWN = 20.0     # s: lo más que se mantiene una frase solo por lo que duró en pantalla la otra vez
 
 
 def game_slug(game: str) -> str:
@@ -70,6 +74,7 @@ class Shot:
     style: dict = field(default_factory=dict)
     seen: int = 1
     last: float = 0.0      # cuándo se usó por última vez (time.time)
+    shown: float = 0.0     # cuánto tiempo estuvo en pantalla (hasta la siguiente frase)
 
 
 @dataclass
@@ -100,12 +105,15 @@ class CutsceneMemory:
         self._active_until = 0.0
         self._masks: dict[str, np.ndarray] = {}
         self._hold: dict[str, tuple] = {}              # frases reconocidas hace un momento (no se sueltan por un fotograma)
+        self._since: dict[str, tuple] = {}             # id -> (desde cuándo está puesta, última vez) en esta pasada
         self._thumbs: deque = deque()                  # (cuándo, miniatura) de los últimos segundos
         self.leads: dict[str, list] = {}               # cinemática -> miniaturas de los segundos de antes
         self._run_lead: list = []
         self._run_t0 = 0.0
         self._last_line_t = 0.0
-        self._backlog: deque = deque()                 # (cuándo, imagen en JPEG, rect) del último minuto y medio
+        self._backlog: deque = deque()                 # (cuándo, JPEG, rect, zonas tapadas) del último minuto y medio
+        self._latest: tuple | None = None              # la última imagen del tramo de BACKLOG_EVERY en curso
+        self._slot_t = 0.0
         self.jobs: list[dict] = []                     # cinemáticas pendientes de repasar
         self._load()
 
@@ -120,7 +128,8 @@ class CutsceneMemory:
             data = json.loads(idx.read_text(encoding="utf-8"))
             for sid, d in data.get("shots", {}).items():
                 self.shots[sid] = Shot(d["key"], tuple(d["rect"]), tuple(d["frame"]), float(d.get("dur", 0.0)),
-                                       dict(d.get("style", {})), int(d.get("seen", 1)), float(d.get("last", 0.0)))
+                                       dict(d.get("style", {})), int(d.get("seen", 1)), float(d.get("last", 0.0)),
+                                       float(d.get("shown", 0.0)))
             self.runs = [list(r) for r in data.get("runs", []) if r]
             self.leads = {k: v for k, v in data.get("leads", {}).items() if isinstance(v, list)}
         except Exception:
@@ -135,7 +144,8 @@ class CutsceneMemory:
             self.root.mkdir(parents=True, exist_ok=True)
             data = {"version": 1,
                     "shots": {sid: {"key": s.key, "rect": list(s.rect), "frame": list(s.frame), "dur": round(s.dur, 3),
-                                    "style": s.style, "seen": s.seen, "last": round(s.last)}
+                                    "style": s.style, "seen": s.seen, "last": round(s.last),
+                                    "shown": round(s.shown, 2)}
                               for sid, s in self.shots.items()},
                     "runs": self.runs[-400:],
                     "leads": {k: v for k, v in self.leads.items() if k.split("|") in self.runs[-400:]}}
@@ -168,19 +178,23 @@ class CutsceneMemory:
         return tpl
 
     # -------------------------------------------------------- grabación
-    def observe(self, items, small: np.ndarray, frame_rect: tuple, now: float, input_watch) -> None:
+    def observe(self, items, small: np.ndarray, frame_rect: tuple, now: float, input_watch,
+                covered: list | tuple = ()) -> None:
         """Cada lectura del OCR. `small`: la imagen en grises a SCALE; `frame_rect`: (x, y, ancho, alto).
+        `covered`: zonas donde la captura está viendo nuestra propia traducción (vacío si no la ve).
 
         Una frase que se está escribiendo pasa por varias versiones ("The", "The night", …): se guarda solo la
         última (la completa), cuando ya ha salido la siguiente. Si la siguiente salió sin pulsar nada, las dos son
-        parte de una cinemática."""
+        parte de una cinemática. Lo que está debajo de nuestra traducción no se graba: en esa imagen no se ve el
+        inglés (manda la última versión limpia que se vio)."""
         if input_watch is None or not getattr(input_watch, "available", False):
             return  # sin saber si se pulsa algo no se distingue una cinemática de un diálogo normal
         # No hace falta que esté traducida: en las cinemáticas la frase a veces desaparece antes de que dé tiempo.
         # Se graba igual (su recorte y su texto) y se traduce después, con calma (repaso de la cinemática).
         done = [it for it in items if getattr(it, "role", "") == "dialogue" and not it.stuck
                 and it.progress is None and not getattr(it, "instant", False)
-                and not (it.translation and it.translation == it.key and not it.live)]
+                and not (it.translation and it.translation == it.key and not it.live)
+                and not _covered(it.rect, covered)]
         if not done:
             return
         self._last_line_t = now
@@ -190,12 +204,15 @@ class CutsceneMemory:
         p = self._pending
         if p is not None and (p["line"] == line or it.key.startswith(p["item"].key)
                               or p["item"].key.startswith(it.key)):
-            if len(it.key) >= len(p["item"].key):   # la misma frase, más escrita: vale la última versión
+            if len(it.key) > len(p["item"].key):   # la misma frase, más escrita: vale la última versión
                 p.update(item=it, small=small, frame=frame_rect,
                          dur=now - p["started"] if 0 < now - p["started"] < MAX_DUR else 0.0)
+            elif it.key == p["item"].key and not p.get("clean_full"):
+                p.update(small=small, frame=frame_rect, clean_full=True)   # ya entera y quieta: el mejor recorte
             return
         auto = p is not None and not input_watch.pressed_since(p["started"])   # ¿ha salido sola esta?
         if p is not None:
+            p["shown"] = max(0.0, started - p["started"])   # lo que estuvo en pantalla, hasta que salió esta
             if p["auto"] or auto:
                 if not self._run:
                     self._run_lead = self._lead_for(p["started"])   # cómo era la pantalla justo antes
@@ -226,7 +243,7 @@ class CutsceneMemory:
             return   # demasiado corta: se confundiría con el principio de otras
         if not self._run or self._run[-1] != sid:
             self._run.append(sid)
-        self._store(p["item"], p["small"], p["frame"], p["dur"])
+        self._store(p["item"], p["small"], p["frame"], p["dur"], p.get("shown", 0.0))
 
     def _close_run(self) -> None:
         if len(self._run) >= 2 and self._run not in self.runs:
@@ -243,20 +260,33 @@ class CutsceneMemory:
         self.save()
 
     # ------------------------------------------- repaso de lo que pasó deprisa
-    def keep_frame(self, image: np.ndarray, frame_rect: tuple, now: float) -> None:
-        """Imagen de la pantalla (cuando cambia), comprimida, para repasarla después si era una cinemática."""
-        import cv2
-
-        if self._backlog and now - self._backlog[-1][0] < BACKLOG_EVERY:
-            return
-        ok, jpg = cv2.imencode(".jpg", np.ascontiguousarray(image[..., :3]), [cv2.IMWRITE_JPEG_QUALITY, 88])
-        if ok:
-            self._backlog.append((now, jpg, tuple(frame_rect)))
+    def keep_frame(self, image: np.ndarray, frame_rect: tuple, now: float, covered: list | tuple = ()) -> None:
+        """Imagen de la pantalla (cuando cambia), para repasarla después si era una cinemática. Se guarda como mucho
+        una cada BACKLOG_EVERY s: la ÚLTIMA de cada tramo (la frase más escrita, justo antes de que se ponga su
+        traducción). `covered`: dónde se estaba viendo nuestra propia traducción (el repaso no lee ahí)."""
+        if self._latest is not None and now - self._slot_t >= BACKLOG_EVERY:
+            self._flush_latest()
+        if self._latest is None:
+            self._slot_t = now
+        self._latest = (now, np.ascontiguousarray(image[..., :3]).copy(), tuple(frame_rect),
+                        tuple(tuple(int(v) for v in c[:4]) for c in covered))
         while self._backlog and now - self._backlog[0][0] > BACKLOG_SECONDS:
             self._backlog.popleft()
 
+    def _flush_latest(self) -> None:
+        import cv2
+
+        latest, self._latest = self._latest, None
+        if latest is None:
+            return
+        t, img, fr, cov = latest
+        ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 88])
+        if ok:
+            self._backlog.append((t, jpg, fr, cov))
+
     def take_job(self) -> dict | None:
         """Siguiente cinemática que repasar, con sus imágenes (o None)."""
+        self._flush_latest()
         while self.jobs:
             job = self.jobs.pop(0)
             if job.get("frames"):
@@ -275,7 +305,7 @@ class CutsceneMemory:
 
         sids = []
         for ln in lines:
-            self._store(ln["item"], ln["small"], ln["frame"], ln["dur"])
+            self._store(ln["item"], ln["small"], ln["frame"], ln["dur"], ln.get("shown", 0.0), exact=True)
             sid = shot_id(ln["item"].key)
             if sid in self.shots and (not sids or sids[-1] != sid):
                 sids.append(sid)
@@ -304,14 +334,18 @@ class CutsceneMemory:
         log.info("Cinemática repasada: %d frases (en directo se habían recordado %d)", len(sids), len(old))
         return len(sids)
 
-    def _store(self, it, small: np.ndarray, frame_rect: tuple, dur: float = 0.0) -> None:
+    def _store(self, it, small: np.ndarray, frame_rect: tuple, dur: float = 0.0, shown: float = 0.0,
+               exact: bool = False) -> None:
         import cv2
 
         sid = shot_id(it.key)
         old = self.shots.get(sid)
+        shown = shown if 0 < shown < MAX_SHOWN else 0.0
         if old is not None:
             old.seen += 1
             old.last = time.time()
+            if shown and (exact or not old.shown):   # el repaso lo mide mejor que lo visto en directo
+                old.shown = shown
             self._dirty = True
             return
         x, y, w, h = it.rect
@@ -330,7 +364,7 @@ class CutsceneMemory:
             style = {"bg": list(st.bg), "fg": list(st.fg), "line_h": st.line_h, "lines": st.lines, "sig": st.sig,
                      "highlights": [list(c) for c in getattr(st, "highlights", [])]}
         self.shots[sid] = Shot(it.key, tuple(it.rect), tuple(frame_rect), dur if 0 < dur < MAX_DUR else 0.0,
-                               style, 1, time.time())
+                               style, 1, time.time(), shown)
         self._tpl[sid] = tpl
         if self.root is not None:
             try:
@@ -382,12 +416,15 @@ class CutsceneMemory:
         except IndexError:
             self._active = None
 
-    def watch(self, small: np.ndarray, frame_rect: tuple, now: float) -> list[Hit]:
+    def watch(self, small: np.ndarray, frame_rect: tuple, now: float, covered: list | tuple = ()) -> list[Hit]:
         """¿Está empezando a salir (o ya está) alguna frase de una cinemática recordada?
 
         En cuanto se reconoce, su traducción se pone ENTERA (no se va escribiendo): así da tiempo a leerla
         mientras la del juego aún se escribe. Si la cinemática ya está en marcha (se reconoció la frase anterior
-        o los segundos de antes de que empezara), la siguiente frase se reconoce con sus primeras letras."""
+        o los segundos de antes de que empezara), la siguiente frase se reconoce con sus primeras letras.
+
+        `covered`: zonas donde la captura ve nuestra propia traducción. Ahí no se puede ver el inglés de debajo:
+        una frase ya reconocida se mantiene lo que duró en pantalla la otra vez (sin volver al inglés)."""
         import cv2
 
         if not self.runs:
@@ -447,8 +484,19 @@ class CutsceneMemory:
         # que se anima…): sigue puesta mientras siga habiendo texto en su sitio y no salga otra frase encima.
         # Si se soltara y se volviera a coger, la traducción parpadearía.
         got = {h.sid for h in hits}
-        for sid, (h, t) in list(self._hold.items()):
+        for sid, (h, t, first) in list(self._hold.items()):
             if sid in got:
+                continue
+            shot = self.shots.get(sid)
+            if _covered(h.rect, covered):
+                # tapada por nuestra traducción: lo que se ve es el español, no se puede comprobar. Sigue lo que
+                # duró en pantalla la otra vez (y al menos STICKY s desde que se dejó de ver el inglés)
+                shown = shot.shown if shot is not None and shot.shown else 0.0
+                keep = now - t <= STICKY or (shown and now - first < shown)
+                if not keep or self._reject.get(sid, 0.0) > now or any(_overlap(h.rect, o.rect) > 0.3 for o in hits):
+                    del self._hold[sid]
+                    continue
+                hits.append(h)
                 continue
             if (now - t > STICKY or self._reject.get(sid, 0.0) > now
                     or any(_overlap(h.rect, o.rect) > 0.3 for o in hits)
@@ -457,8 +505,14 @@ class CutsceneMemory:
                 continue
             hits.append(h)
         for h in hits:
+            since = self._since.get(h.sid)
+            if since is None or now - since[1] > 2.0:
+                since = (now, now)   # (si se reconoce otra vez enseguida, sigue contando desde la primera)
+            self._since[h.sid] = (since[0], now)
             if h.sid in got:
-                self._hold[h.sid] = (h, now)
+                self._hold[h.sid] = (h, now, since[0])
+        if len(self._since) > 200:
+            self._since = {k: v for k, v in self._since.items() if now - v[1] < 10}
         return hits
 
     def _has_ink(self, small: np.ndarray, frame_rect: tuple, rect: tuple, sid: str) -> bool:
@@ -537,6 +591,11 @@ class CutsceneMemory:
             if best is not None and abs((started - best[0]) - want) < 0.6:
                 out.append(best[1].ravel().astype(int).tolist())
         return out
+
+
+def _covered(rect, covered) -> bool:
+    """¿Está esta zona (en parte) debajo de algo que dibujamos nosotros?"""
+    return any(_overlap(rect, c) > 0.2 for c in covered or ())
 
 
 def _overlap(a, b) -> float:

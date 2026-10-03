@@ -791,8 +791,13 @@ class MainWindow(QMainWindow):
     def _refresh_own_windows(self) -> None:
         if not IS_WINDOWS or self.worker is None:
             return
+        from .subtitles import SubtitleLog
+
+        # El panel de subtítulos no se tapa si la captura no lo ve (WGC, u oculto de las capturas): taparlo borraría
+        # el texto del juego que haya debajo (con el panel abajo, el cuadro de diálogo entero)
         self._own_hwnds = [int(w.winId()) for w in QApplication.topLevelWidgets()
-                           if w.isVisible() and not isinstance(w, (OverlayBase, RegionSelector))]
+                           if w.isVisible() and not isinstance(w, (OverlayBase, RegionSelector))
+                           and not (isinstance(w, SubtitleLog) and (w.excluded or self._capture_mode == "wgc"))]
         self._fs_checks += 1
         if self._fs_checks % 4 == 0:  # cada 2 s
             exclusive = win32.exclusive_fullscreen_running()

@@ -674,13 +674,11 @@ class InplaceOverlay(OverlayBase):
                 continue  # aún no: la buena está a punto de llegar
             start = e.first_seen + (PROVISIONAL_WAIT if getattr(e.item, "provisional", False) else 0.0)
             alpha = min(1.0, (now - start) / FADE_IN) if SMOOTH[0] else 1.0
-            rect = tuple(int(round(v)) for v in e.shown)
-            drawn.append((replace(e.item, rect=rect), alpha, e.visible_chars(now)))
+            drawn.append((self._placed(e), alpha, e.visible_chars(now)))
         for e, t in self._fading:
             alpha = max(0.0, 1.0 - (now - t) / FADE_OUT)
             if alpha > 0:
-                rect = tuple(int(round(v)) for v in e.shown)
-                drawn.append((replace(e.item, rect=rect), alpha, e.visible_chars(now)))
+                drawn.append((self._placed(e), alpha, e.visible_chars(now)))
         # Botones con icono de tecla cuyo fondo se ha limpiado: se recolocan icono y texto (fila entera)
         icon_items = [d for d in drawn if self._icon_ready(d[0])]
         if icon_items:
@@ -714,6 +712,15 @@ class InplaceOverlay(OverlayBase):
         p.setOpacity(1.0)
         self._paint_test(p)
         p.end()
+
+    @staticmethod
+    def _placed(e: _Entry) -> TranslatedItem:
+        """El elemento en su posición dibujada. Si va «al lado» (cinemática grabándose con una captura que ve el
+        overlay), en su sitio aparte y en un recuadro propio: no tapa el texto original."""
+        aside = getattr(e.item, "aside", None)
+        if aside:
+            return replace(e.item, rect=tuple(int(v) for v in aside), style=None)
+        return replace(e.item, rect=tuple(int(round(v)) for v in e.shown))
 
     # ------------------------------------------------------- filas de botones con icono
     def _icon_ready(self, item: TranslatedItem) -> bool:
