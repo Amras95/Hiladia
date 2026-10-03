@@ -500,6 +500,7 @@ class MainWindow(QMainWindow):
 
                 pipeline.community = CommunityUploader(resolve=service.best_cached, **community)
             pipeline.make_plates = make_plates
+            pipeline.track_templates = ocfg.mode == "inplace" and (ocfg.track_motion or make_plates)
             pipeline.speech = speech
             pipeline.game_title = title
             if live_note:
@@ -708,8 +709,11 @@ class MainWindow(QMainWindow):
         elif self._check_translator_key():
             pass
         if self.tracker is not None and not res.paused:
-            self.tracker.set_targets([(it.key, it.rect) for it in res.items if it.translation])
-            self.tracker.set_plates([(it.key, it.style.plate, it.style.plate_alpha, it.style.plate_rect)
+            # la foto de cada texto viene de la misma imagen que leyó el OCR (no de una posterior)
+            self.tracker.set_targets([(it.key, it.rect, it.style.track_tpl if it.style is not None else None)
+                                      for it in res.items if it.translation])
+            self.tracker.set_plates([(it.key, it.style.plate, it.style.plate_alpha, it.style.plate_rect,
+                                      it.style.plate_anchor)
                                      for it in res.items if it.translation and it.style is not None
                                      and it.style.plate is not None and it.style.plate_alpha is not None])
         if res.paused:
@@ -1004,6 +1008,9 @@ class MainWindow(QMainWindow):
         if pipeline is not None:
             o = self.cfg.overlay
             pipeline.make_plates = o.mode == "inplace" and o.match_game_style and o.natural_background
+            pipeline.track_templates = self.tracker is not None
+            if self.tracker is not None:
+                self.tracker.track_moves = o.track_motion
 
     def toggle_overlay(self) -> None:
         self.overlay_hidden = not self.overlay_hidden

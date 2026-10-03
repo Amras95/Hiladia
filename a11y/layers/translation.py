@@ -45,6 +45,12 @@ class TextStyle:
     # traducción es más larga y no cabe ("Reproducción automática")
     icon_rect: tuple = field(default=(), compare=False, repr=False)
     icon_img: object = field(default=None, compare=False, repr=False)
+    # Iconos de tecla dentro de la frase ("Pulsa [Q] para…"): dónde estaban y su imagen, en orden;
+    # la traducción los lleva marcados como «[Q]» y se dibujan en ese punto
+    inline_rects: list = field(default_factory=list, compare=False, repr=False)
+    inline_imgs: list = field(default_factory=list, compare=False, repr=False)
+    # "Foto" del texto para el rastreador, de la misma imagen que leyó el OCR (grises, a su escala)
+    track_tpl: object = field(default=None, compare=False, repr=False)
 
     def contrast(self) -> float:
         """Contraste WCAG entre letras y fondo (1 = invisible, 21 = negro sobre blanco)."""
@@ -205,52 +211,6 @@ def _small_gray(img: np.ndarray) -> np.ndarray:
     return cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.int16)
 
 
-def _icon_before(img: np.ndarray, x: float, y: float, h: float) -> float | None:
-    """¿Hay un icono de tecla (cuadrado relleno) justo a la izquierda de la caja del OCR? Devuelve dónde
-    empieza, o None. (A veces el OCR deja el icono fuera de la caja del texto: "[R] History".)"""
-    H, W = img.shape[:2]
-    y0, y1 = max(0, int(y)), min(H, int(y + h))
-    x1 = int(x)
-    x0 = max(0, int(x - 1.8 * h))
-    if y1 - y0 < 6 or x1 - x0 < 6:
-        return None
-    gray = img[y0:y1, x0:x1].astype(np.float32)
-    gray = gray.mean(axis=2) if gray.ndim == 3 else gray
-    bg = float(np.median(gray))
-    ink = (np.abs(gray - bg) > 40).mean(axis=0)
-    cols = np.where(ink > 0.5)[0]           # columnas casi llenas: el cuadradito de la tecla
-    if cols.size == 0:
-        return None
-    end = cols[-1]
-    start = end
-    while start > 0 and ink[start - 1] > 0.3:
-        start -= 1
-    width = end - start + 1
-    bh = y1 - y0
-    if not (0.45 * bh <= width <= 1.4 * bh) or (x1 - x0 - 1 - end) > 0.6 * bh:
-        return None
-    return float(x0 + start)
-
-
-def _icon_left_edge(img: np.ndarray, x: float, y: float, h: float) -> float:
-    """Borde izquierdo real del icono de la tecla: se sigue la tinta hacia la izquierda desde donde empezaba
-    la caja del OCR (que a veces deja el icono cortado)."""
-    H, W = img.shape[:2]
-    y0, y1 = max(0, int(y)), min(H, int(y + h))
-    if y1 - y0 < 4:
-        return x
-    gray = img[y0:y1].astype(np.float32)
-    gray = gray.mean(axis=2) if gray.ndim == 3 else gray
-    xi = int(x)
-    ref = float(np.median(gray[:, max(0, xi - int(2 * h)):max(1, xi - int(1.6 * h))])) if xi > 2 * h else None
-    if ref is None:
-        return x
-    limit = max(0, xi - int(1.5 * h))
-    while xi > limit and (np.abs(gray[:, xi - 1] - ref) > 40).mean() > 0.04:
-        xi -= 1
-    return float(xi)
-
-
 def _gap_after_icon(img: np.ndarray, x: float, y: float, w: float, h: float,
                     need_filled: bool = False) -> float | None:
     """Distancia desde `x` hasta donde empieza el texto tras el icono de una tecla ("[R] History").
@@ -286,6 +246,269 @@ def _gap_after_icon(img: np.ndarray, x: float, y: float, w: float, h: float,
         elif start is not None:
             run += 1
     return None
+
+
+def _locate_keycap(img: np.ndarray, x: float, y: float, w: float, h: float) -> tuple[float, float, float] | None:
+    """Icono de tecla junto al principio de una etiqueta ("[R] History"), esté fuera de la caja del OCR, dentro
+    o cortado por ella. Devuelve (izquierda, derecha, dónde empieza el texto) o None.
+
+    Se buscan columnas de un solo color, distinto del fondo del texto, que formen un bloque del tamaño de una tecla
+    con bordes claros a los dos lados (lo de la izquierda puede ser cualquier cosa: el dibujo del juego…)."""
+    H, W = img.shape[:2]
+    ya, yb = max(0, int(y)), min(H, int(y + h))
+    bh = yb - ya
+    if bh < 6:
+        return None
+    a = max(0, int(x - 1.8 * bh))
+    b = min(W, int(x + min(w * 0.6, 1.8 * bh)))
+    if b - a < 8:
+        return None
+    band = img[ya:yb].astype(np.float32)
+    band = band.mean(axis=2) if band.ndim == 3 else band
+    text = band[:, int(x + 0.5 * w):max(int(x + 0.5 * w) + 1, int(x + w))]
+    if text.size == 0:
+        return None
+    ref = float(np.median(text))                       # fondo del texto (las letras son finas: minoría)
+    g = band[:, a:b]
+    med = np.median(g, axis=0)
+    uni = (np.abs(g - med[None, :]) <= 40).mean(axis=0)
+    cand = (uni >= 0.55) & (np.abs(med - ref) > 60)
+    runs, start, holes = [], None, 0
+    for i in range(len(cand) + 1):
+        on = i < len(cand) and bool(cand[i])
+        if on and start is not None and abs(float(med[i]) - float(med[i - 1 - holes])) > 40:
+            runs.append((start, i - holes))       # cambia de color: otro bloque
+            start, holes = i, 0
+        elif on:
+            if start is None:
+                start = i
+            holes = 0
+        elif start is not None:
+            holes += 1
+            if holes > 2 or i == len(cand):
+                runs.append((start, i - holes + 1))
+                start, holes = None, 0
+    best = None
+    for r0, r1 in runs:
+        width = r1 - r0
+        if not 0.4 * bh <= width <= 1.7 * bh or (r0 == 0 and a > 0):
+            continue  # demasiado estrecho/ancho, o sigue más allá de lo mirado (no es un bloque suelto)
+        right = a + r1
+        if not x - 0.9 * bh <= right <= x + 1.2 * bh:
+            continue
+        if best is None or abs(right - x) < abs(best[1] - x):
+            best = (a + r0, right)
+    if best is None or not _is_keycap(img, best[0], best[1], y, h):
+        return None
+    left, right = best
+    # el texto empieza tras el hueco que sigue al icono
+    ink = (np.abs(band[:, int(right):min(W, int(right + 1.2 * bh))] - ref) > 40).mean(axis=0) > 0.04
+    tstart = right + 2
+    seen_gap = False
+    for i, v in enumerate(ink):
+        if not v:
+            seen_gap = True
+        elif seen_gap:
+            tstart = right + max(0, i - 1)
+            break
+    return float(left), float(right), float(tstart)
+
+
+def _is_keycap(img: np.ndarray, x0: float, x1: float, y: float, h: float) -> bool:
+    """¿Es [x0, x1) un icono de tecla (un cuadradito de un color, con su letra) y no el borde de un botón?
+
+    El icono de una tecla es un bloque de un solo color, distinto del fondo del texto (el del hueco hasta el
+    texto) y con un borde izquierdo claro: lo de su izquierda es otra cosa (el fondo, el dibujo del juego…).
+    En los botones de menú, lo que parecía un "icono" era la flecha «<» del borde del botón más lo de fuera del
+    botón: dos colores mezclados, o el mismo color que lo de su izquierda. Eso no se recoloca.
+    """
+    H, W = img.shape[:2]
+    ya, yb = max(0, int(y)), min(H, int(y + h))
+    a, b = max(0, int(x0)), min(W, int(round(x1)))
+    if yb - ya < 4 or b - a < 3:
+        return False
+    gray = img[ya:yb].astype(np.float32)
+    gray = gray.mean(axis=2) if gray.ndim == 3 else gray
+    bh = yb - ya
+    if not 0.4 * bh <= b - a <= 1.6 * bh:
+        return False
+    gap = gray[:, b:min(W, b + max(2, int(0.3 * bh)))]
+    if gap.size == 0:
+        return False
+    ref = float(np.median(gap))                        # el fondo del texto (el del hueco tras el icono)
+    block = gray[:, a:b]
+    if float((np.abs(block - ref) > 40).mean()) < 0.35:
+        return False                                   # no hay un bloque relleno: son letras o nada
+    med = float(np.median(block))
+    if float((np.abs(block - med) <= 40).mean()) < 0.6:
+        return False                                   # dos colores mezclados: borde de un botón y lo de fuera
+    left = gray[:, max(0, a - max(3, int(0.25 * bh))):max(0, a - 1)]
+    if left.size and abs(float(np.median(left)) - med) <= 40:
+        return False                                   # sigue igual hacia la izquierda: no es un bloque suelto
+    return True
+
+
+def _find_keycap(img: np.ndarray, x0: float, x1: float, y: float, h: float) -> tuple[float, float] | None:
+    """Icono de tecla dentro del hueco [x0, x1) de una línea (entre dos trozos de frase). (izq, der) o None."""
+    H, W = img.shape[:2]
+    ya, yb = max(0, int(y)), min(H, int(y + h))
+    a, b = max(0, int(x0)), min(W, int(x1))
+    if yb - ya < 4 or b - a < 4:
+        return None
+    gray = img[ya:yb, a:b].astype(np.float32)
+    gray = gray.mean(axis=2) if gray.ndim == 3 else gray
+    ref = float(np.median(np.concatenate([gray[:, :2].ravel(), gray[:, -2:].ravel()])))
+    ink = (np.abs(gray - ref) > 40).mean(axis=0) > 0.3
+    best, start = None, None
+    for i, on in enumerate(list(ink) + [False]):
+        if on and start is None:
+            start = i
+        elif not on and start is not None:
+            if best is None or i - start > best[1] - best[0]:
+                best = (start, i)
+            start = None
+    if best is None:
+        return None
+    left, right = a + best[0], a + best[1]
+    return (float(left), float(right)) if _is_keycap(img, left, right, y, h) else None
+
+
+def _keycap_rows(img: np.ndarray, left: float, right: float, y: float, h: float) -> tuple[float, float]:
+    """Alto real del icono (suele ser más alto que las letras de la frase): (arriba, alto)."""
+    H, W = img.shape[:2]
+    a, b = max(0, int(left)), min(W, int(right))
+    y0, y1 = max(0, int(y - 0.6 * h)), min(H, int(y + 1.6 * h))
+    if b - a < 2 or y1 - y0 < 2:
+        return y, h
+    g = img[y0:y1, a:b].astype(np.float32)
+    g = g.mean(axis=2) if g.ndim == 3 else g
+    mid = g[int(y - y0):int(y - y0 + h)]
+    color = float(np.median(mid)) if mid.size else float(np.median(g))
+    rows = (np.abs(g - color) <= 40).mean(axis=1) >= 0.5
+    c = int(y - y0 + h / 2)
+    if not 0 <= c < len(rows) or not rows[c]:
+        return y, h
+    top = bot = c
+    while top > 0 and rows[top - 1]:
+        top -= 1
+    while bot < len(rows) - 1 and rows[bot + 1]:
+        bot += 1
+    return float(y0 + top), float(bot - top + 1)
+
+
+_CHEVRONS = " <>‹›«»"
+
+
+def _strip_chevrons(line, img: np.ndarray | None = None):
+    """Las flechas «<» «>» de los bordes de un botón de menú no son texto: fuera (y la caja empieza en la palabra,
+    para no borrar la flecha del botón al pintar la traducción). El OCR a veces las lee como un espacio."""
+    t = line.text
+    body = t.strip(_CHEVRONS)
+    if not body or body == t:
+        return line
+    lead = len(t) - len(t.lstrip(_CHEVRONS))
+    tail = len(t) - len(t.rstrip(_CHEVRONS))
+    per = line.w / max(1, len(t))
+    x0, x1 = line.x, line.x + line.w
+    start = x0 + per * lead
+    if lead and img is not None:
+        # donde empieza de verdad la palabra: tras el último hueco sin tinta antes de la estimación
+        H, W = img.shape[:2]
+        ya, yb = max(0, int(line.y)), min(H, int(line.y + line.h))
+        a, b = max(0, int(x0)), min(W, int(start + per))
+        if yb - ya >= 4 and b - a >= 4:
+            g = img[ya:yb, a:b].astype(np.float32)
+            g = g.mean(axis=2) if g.ndim == 3 else g
+            empty = (np.abs(g - float(np.median(g))) > 40).mean(axis=0) < 0.04
+            # el primer hueco ancho tras la flecha (entre letras de una palabra los huecos son estrechos)
+            need = max(3, int(0.15 * (yb - ya)))
+            run, inked = 0, False
+            for i, e in enumerate(empty):
+                if not e:
+                    if inked and run >= need:
+                        start = float(a + i - 1)
+                        break
+                    inked, run = True, 0
+                else:
+                    run += 1
+    line.x = start
+    line.w = max(1.0, x1 - start - per * tail)
+    line.text = body
+    return line
+
+
+_LEAD_KEY = re.compile(r"^([A-Z0-9])\s+(\S.*)$")
+_TAIL_KEY = re.compile(r"^(.*\S)\s+([A-Z0-9])$")
+
+
+def join_inline_icons(img: np.ndarray, lines: list) -> list:
+    """«(Ahora, para usar [Q] y recordar…)»: el OCR parte la frase en dos por el icono de la tecla (y cada trozo
+    acabaría con su propia letra y tamaño). Se vuelven a unir en una línea con el icono marcado como «[Q]»,
+    para traducir la frase entera y dibujar el icono en su sitio dentro de la traducción.
+
+    No se unen botones en fila ("Auto Play [R] History"): solo si lo de antes no es una etiqueta corta o lo de
+    después sigue la frase (empieza en minúscula o con puntuación).
+    """
+    out = sorted(lines, key=lambda l: (round(l.y / max(1.0, l.h)), l.x))
+    changed = True
+    while changed:
+        changed = False
+        for a in out:
+            for b in out:
+                if a is b or b.x <= a.x:
+                    continue
+                h = max(1.0, min(a.h, b.h))
+                if min(a.y + a.h, b.y + b.h) - max(a.y, b.y) < 0.5 * h or max(a.h, b.h) / h > 1.35:
+                    continue
+                gap = b.x - (a.x + a.w)
+                if not -0.3 * h <= gap <= 3.2 * h:
+                    continue
+                if any(o is not a and o is not b and len(o.text.strip()) > 2 and o.x > a.x and o.x < b.x
+                       and min(o.y + o.h, a.y + a.h) - max(o.y, a.y) > 0.5 * h for o in out):
+                    continue  # hay otro texto entre medias
+                bt = b.text.strip()
+                follows = bt[:1].islower() or bt[:1] in ",.;:!?)»”'"
+                if is_label(a.text) and not follows:
+                    continue  # botones en fila
+                letter, icon = "*", None
+                tiny = next((o for o in out if o is not a and o is not b and len(o.text.strip()) <= 2
+                             and o.x >= a.x + a.w - 0.3 * h and o.x + o.w <= b.x + 0.3 * h
+                             and min(o.y + o.h, a.y + a.h) - max(o.y, a.y) > 0.4 * h), None)
+                a_text, b_text = a.text.strip(), bt
+                if gap >= 0.6 * h:
+                    found = _find_keycap(img, a.x + a.w, b.x, min(a.y, b.y), max(a.h, b.h))
+                    if found is not None:
+                        icon = found
+                        if tiny is not None and tiny.text.strip().isalnum():
+                            letter = tiny.text.strip().upper()
+                else:
+                    # el OCR metió la letra de la tecla en uno de los trozos ("Q and recall…")
+                    m = _LEAD_KEY.match(b_text)
+                    if m and m.group(2)[:1].islower():
+                        found = _find_keycap(img, b.x - 0.3 * h, b.x + 1.6 * h, b.y, b.h)
+                        if found is not None:
+                            icon, letter, b_text = found, m.group(1), m.group(2)
+                    else:
+                        m = _TAIL_KEY.match(a_text)
+                        if m and follows:
+                            found = _find_keycap(img, a.x + a.w - 1.6 * h, a.x + a.w + 0.3 * h, a.y, a.h)
+                            if found is not None:
+                                icon, letter, a_text = found, m.group(2), m.group(1)
+                if icon is None:
+                    continue
+                y0, y1 = min(a.y, b.y), max(a.y + a.h, b.y + b.h)
+                iy, ih = _keycap_rows(img, icon[0], icon[1], y0, y1 - y0)
+                a.icons = list(a.icons) + [(icon[0], iy, icon[1] - icon[0], ih)] + list(b.icons)
+                a.text = f"{a_text} [{letter}] {b_text}"
+                x1 = max(a.x + a.w, b.x + b.w)
+                a.y, a.w, a.h = y0, x1 - a.x, y1 - y0
+                a.confidence = min(a.confidence, b.confidence)
+                out = [o for o in out if o is not b and o is not tiny]
+                changed = True
+                break
+            if changed:
+                break
+    return out
 
 
 def _plate_still_valid(plate: np.ndarray, prect: tuple, frame: Frame) -> bool:
@@ -348,12 +571,16 @@ class TranslationPipeline:
         self.game_title: GameTitle | None = None  # el logotipo/título del juego no se traduce
         self.speech = False                      # anotar diálogos, personaje y bocas (lectura en voz alta)
         self.community = None                    # CommunityUploader: comparte lo traducido (si el jugador quiere)
+        self.track_templates = False             # sacar la "foto" de cada texto para el rastreador
         self._memory = None                      # LineMemory: frases de este juego vistas otras veces
         self._recalled: dict[str, tuple[str, float]] = {}  # trozo a medio escribir -> (traducción, progreso)
         self._mouths = None
         self._roots = None
         self._plates: dict[str, tuple] = {}      # clave -> (rect, plate, plate_rect, busy)
         self._sampled: dict[str, int] = {}       # estilo -> muestras enviadas
+        self._icon_memo: dict[str, tuple] = {}   # botón -> dónde estaba su icono de tecla (relativo a la caja)
+        self._recent: dict[str, tuple] = {}      # clave -> (rect, líneas, cuándo): para reconocer texto que se mueve
+        self._templates: dict[str, np.ndarray] = {}
 
     # --------------------------------------------------------------- helpers
     CELL = 16  # tamaño de las zonas (en la miniatura de 320 px) para detectar cambios pequeños
@@ -512,40 +739,48 @@ class TranslationPipeline:
         for line in lines:  # color de fondo de cada línea: separa placas de nombre, botones, etc.
             st1 = sample_style(img, line.x, line.y, line.w, line.h, 1)
             line.bg, line.fg = st1.bg, st1.fg
+        lines = [ln for ln in (_strip_chevrons(ln, img) for ln in lines) if ln.text.strip()]
+        lines = join_inline_icons(img, lines)   # "Pulsa [Q] para…": la frase partida por el icono, entera
         out = []
         for par in group_lines(lines, cjk=self.cjk):
             text = par.text
             if not keep_paragraph(text, self.cfg.min_chars, self.cfg.ignore_numeric):
                 continue
             x, y, pw, ph = par.bbox
+            raw = (x, y, pw, ph)
             icon_box = None
-            if len(par.lines) == 1:
+            inline = [ic for line in par.lines for ic in line.icons]
+            if len(par.lines) == 1 and not inline:
                 # Botones con el icono de su tecla delante ("[R] History"): el parche empieza tras el icono
                 # (si no, lo tapa) y la letra de la tecla que leyó el OCR no se traduce ("GOptions")
                 clean, had_key = strip_keycap(text, self.cfg.source_lang)
-                shift = _gap_after_icon(img, x, y, pw, ph, need_filled=not had_key) \
-                    if (had_key or is_label(text)) else None
-                found_gap = shift is not None
-                if shift is None and had_key:
+                found = _locate_keycap(img, x, y, pw, ph) if (had_key or is_label(clean)) else None
+                if found is not None:
+                    left, right, tstart = found
+                    icon_box = (left, y, right - left, ph)
+                    if tstart > x:                       # el OCR metió el icono (o un trozo) en la caja
+                        pw, x = pw - (tstart - x), tstart
+                elif had_key:
+                    # la letra de la tecla está en la caja pero el icono no se distingue: se deja fuera del parche
                     removed = max(1, len(text) - len(clean))
-                    shift = min(pw * 0.4, pw * removed / max(1, len(text)) * 1.25)
-                text = clean
-                if not shift and is_label(text):
-                    # el OCR dejó el icono fuera de la caja (o solo un trozo dentro): se busca un poco más a la izquierda
-                    ext = max(0.0, x - 1.2 * ph)
-                    g = _gap_after_icon(img, ext, y, pw + (x - ext), ph, need_filled=True)
-                    if g is not None and ext + g >= x - 2:
-                        left = _icon_left_edge(img, ext + 2, y, ph) if ext > 0 else ext
-                        left = min(left, _icon_before(img, x, y, ph) or left)
-                        start = ext + g
-                        icon_box = (left, y, start - left, ph)
-                        pw, x = pw - (start - x), start   # el texto empieza después del icono
-                if shift:
-                    if found_gap:
-                        # dónde empieza de verdad el icono (el OCR a veces lo corta por la izquierda)
-                        left = _icon_left_edge(img, x, y, ph)
-                        icon_box = (left, y, x + shift - left, ph)
+                    shift = _gap_after_icon(img, x, y, pw, ph) or \
+                        min(pw * 0.4, pw * removed / max(1, len(text)) * 1.25)
                     x, pw = x + shift, pw - shift
+                text = clean
+                # El mismo botón en otra lectura: si esta vez no se distinguió el icono, vale el de antes
+                # (si no, en una lectura se recoloca la fila y en la siguiente no, y los botones se pisan)
+                memo_key = normalize(text)
+                if icon_box is not None:
+                    rx, ry = raw[0], raw[1]
+                    self._icon_memo[memo_key] = (raw[2], raw[3], x - rx, pw,
+                                                 (icon_box[0] - rx, icon_box[1] - ry, icon_box[2], icon_box[3]))
+                elif memo_key in self._icon_memo:
+                    mw, mh, dx, mpw, (ix, iy, iw, ih) = self._icon_memo[memo_key]
+                    rx, ry = raw[0], raw[1]
+                    if (abs(mw - raw[2]) <= 4 and abs(mh - raw[3]) <= 3
+                            and _is_keycap(img, rx + ix, rx + ix + iw, ry + iy, ih)):
+                        x, pw = rx + dx, mpw
+                        icon_box = (rx + ix, ry + iy, iw, ih)
             rect = (int(frame.left + x / scale), int(frame.top + y / scale),
                     max(1, int(pw / scale)), max(1, int(ph / scale)))
             style = sample_style(img, x, y, pw, ph, len(par.lines))
@@ -555,10 +790,13 @@ class TranslationPipeline:
                 ix, iy, iw, ih = icon_box
                 style.icon_rect = (int(frame.left + ix / scale), int(frame.top + iy / scale),
                                    max(1, int(iw / scale)), max(1, int(ih / scale)))
+            if inline:
+                style.inline_rects = [(int(frame.left + ix / scale), int(frame.top + iy / scale),
+                                       max(1, int(iw / scale)), max(1, int(ih / scale))) for ix, iy, iw, ih in inline]
             first = par.lines[0]
             one = len(par.lines) == 1   # una línea: su caja ya sin el icono de la tecla
             sample_text = text if one else first.text
-            if (self.font_samples and self._sampled.get(style.sig, 0) < 3
+            if (self.font_samples and not inline and self._sampled.get(style.sig, 0) < 3
                     and sum(c.isalpha() for c in sample_text) >= 6):
                 from ..ui.fontmatch import ink_sample  # solo numpy/cv2: no necesita Qt
 
@@ -632,7 +870,7 @@ class TranslationPipeline:
             detected = [(it.key, it.rect, it.style) for it in self._last_items]
             self._seen = {k: max(v + 1, self.cfg.stability_passes) for k, v in self._seen.items()}
 
-        keys = [normalize(d[0]) for d in detected]
+        keys = self._reuse_moved([normalize(d[0]) for d in detected], detected)
         if self.glossary is not None:
             result.learned = self._observe_stable(keys)
             if self.glossary.version != self._glossary_version:
@@ -648,6 +886,12 @@ class TranslationPipeline:
             for k, (_, _, st) in zip(keys, detected):
                 if k not in self._translations and st is not None and looks_like_logo(k, st.line_h, median_h):
                     self._translations[k] = k  # rótulo del logotipo ("PROSECUTOR'S GAMBIT"): no se traduce
+        # Texto cortado por el borde de la imagen mientras algo entra o sale deslizándose ("meplay" de
+        # "Gameplay"): no se traduce todavía; en cuanto se quede quieto (o entre del todo) sí.
+        fw = frame.image.shape[1]
+        moving = prev_step is not None and not settled and changed
+        edge = set() if not moving else {k for k, (_, r, _) in zip(keys, detected) if self._seen.get(k, 0) < 2
+                                         and ((r[0] - frame.left <= 2) != (r[0] + r[2] - frame.left >= fw - 2))}
         unknown = [k for k in keys if k not in self._translations]
         if unknown:
             self._translations.update(self.service.cached(unknown))
@@ -661,7 +905,7 @@ class TranslationPipeline:
             if similar is not None:  # el OCR leyó casi lo mismo ("Contlnue"): misma traducción, sin esperar
                 self._translations[k] = similar
                 continue
-            if self._seen.get(k, 0) < self.cfg.stability_passes or self._cooldown.get(k, 0) > now:
+            if self._seen.get(k, 0) < self.cfg.stability_passes or self._cooldown.get(k, 0) > now or k in edge:
                 continue
             to_translate.append(k)
 
@@ -690,7 +934,7 @@ class TranslationPipeline:
         if self.service.using_fallback:
             result.notice = (f"{self.service.translator.label.split(' (')[0]} ha limitado las peticiones: "
                              "usando el traductor local unos minutos")
-        fresh = [k for k in keys if k not in self._recalled]
+        fresh = [k for k in keys if k not in self._recalled and k not in edge]
         live = self._live_translations(fresh, now) if self.cfg.live_typing else {}
         items = []
         for k, (_, rect, style) in zip(keys, detected):
@@ -704,14 +948,89 @@ class TranslationPipeline:
         result.items = items
         if self.make_plates:
             self._attach_plates(result.items, frame)
+        if self.track_templates and changed:
+            self._attach_templates(result.items, frame)
+        elif self.track_templates:
+            for it in result.items:  # la imagen no ha cambiado: valen las fotos de antes
+                old = self._templates.get(it.key)
+                if old is not None and it.style is not None:
+                    it.style.track_tpl = old
         if self.speech:
             self._annotate_speech(result.items, detected)
         if self.community is not None:
             self.community.note(it.key for it in result.items
                                 if it.translation and not it.live and not it.stuck and it.translation != it.key
                                 and it.progress is None)
+        tnow = time.monotonic()
+        for it in result.items:
+            if it.translation and not it.live and it.progress is None:
+                self._recent[it.key] = (it.rect, it.style.lines if it.style else 1, tnow)
         self._last_items = result.items
         return result
+
+    def _reuse_moved(self, keys: list[str], detected) -> list[str]:
+        """Un texto ya traducido que se desplaza no es un texto nuevo: si el OCR lo lee algo distinto mientras
+        se mueve ("Gamep1ay", un trozo cortado…), se sigue usando el mismo texto y su traducción, sin volver a
+        traducir ni poner una traducción provisional."""
+        now = time.monotonic()
+        self._recent = {k: v for k, v in self._recent.items() if now - v[2] < 3.0}
+        if not self._recent:
+            return keys
+        present = set(keys)
+        out = []
+        for k, (_, rect, st) in zip(keys, detected):
+            if k in self._translations or k in self._recent or len(k) < 4:
+                out.append(k)
+                continue
+            out.append(self._moved_from(k, rect, st.lines if st is not None else 1, present) or k)
+        return out
+
+    def _moved_from(self, key: str, rect, lines: int, present: set) -> str | None:
+        x, y, w, h = rect
+        digits = _NUMBERS.findall(key)
+        best, best_r = None, 0.8
+        for other, (orect, olines, _) in self._recent.items():
+            if other in present or other not in self._translations or olines != lines:
+                continue
+            ox, oy, ow, oh = orect
+            if not (abs(w - ow) <= 0.15 * max(w, ow) and abs(h - oh) <= 0.15 * max(h, oh)):
+                continue
+            d = ((x - ox) ** 2 + (y - oy) ** 2) ** 0.5
+            if not 2 < d <= 10 * max(h / max(1, lines), oh / max(1, olines)) + 2:
+                continue  # en el mismo sitio, un texto distinto es otro texto; muy lejos, también
+            if _NUMBERS.findall(other) != digits:
+                continue
+            m = SequenceMatcher(None, other, key)
+            if m.real_quick_ratio() < best_r or m.quick_ratio() < best_r:
+                continue
+            r = m.ratio()
+            if r >= best_r:
+                best, best_r = other, r
+        return best
+
+    def _attach_templates(self, items: list[TranslatedItem], frame: Frame) -> None:
+        """Foto de cada texto traducido sacada de esta misma imagen (la que leyó el OCR), para el rastreador."""
+        import cv2
+
+        from .tracker import TRACK_SCALE
+
+        s = TRACK_SCALE
+        todo = [it for it in items if it.translation and it.style is not None][:12]
+        self._templates = {}
+        if not todo:
+            return
+        gray = cv2.cvtColor(np.ascontiguousarray(frame.image[..., :3]), cv2.COLOR_BGR2GRAY)
+        small = cv2.resize(gray, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+        H, W = small.shape[:2]
+        for it in todo:
+            x, y, w, h = it.rect
+            rx, ry = int((x - frame.left) * s), int((y - frame.top) * s)
+            rw, rh = max(1, int(w * s)), max(1, int(h * s))
+            if rw >= 8 and rh >= 6 and rx >= 0 and ry >= 0 and rx + rw <= W and ry + rh <= H:
+                tpl = small[ry:ry + rh, rx:rx + rw].copy()
+                if float(tpl.std()) > 8:
+                    it.style.track_tpl = tpl
+                    self._templates[it.key] = tpl
 
     def _watch_mouths(self, frame: Frame) -> None:
         from .speech import MouthWatcher
@@ -768,6 +1087,11 @@ class TranslationPipeline:
             if it.translation is None or st is None:
                 continue
             region = it.rect
+            for ix, iy, iw, ih in (st.inline_rects if st.inline_imgs else ()):
+                # los iconos de dentro de la frase pueden ser más altos que las letras: también se borran enteros
+                x0, y0 = min(ix, region[0]), min(iy, region[1])
+                x1, y1 = max(ix + iw, region[0] + region[2]), max(iy + ih, region[1] + region[3])
+                region = (x0, y0, x1 - x0, y1 - y0)
             if st.icon_rect:
                 # el icono también se borra del fondo: se vuelve a dibujar donde quepa el texto traducido
                 ix, iy, iw, ih = st.icon_rect
@@ -780,16 +1104,29 @@ class TranslationPipeline:
                     st.icon_img = np.ascontiguousarray(frame.image[ly:ly + ih, lx:lx + iw, :3]).copy()
                 else:  # sin su imagen no se podría volver a dibujar: se deja el icono del juego como está
                     st.icon_rect, region = (), it.rect
+            Hf, Wf = frame.image.shape[:2]
+            if st.inline_rects:
+                st.inline_imgs = []
+                for ix, iy, iw, ih in st.inline_rects:
+                    lx, ly = ix - frame.left, iy - frame.top
+                    ok = lx >= 0 and ly >= 0 and lx + iw <= Wf and ly + ih <= Hf
+                    st.inline_imgs.append(np.ascontiguousarray(frame.image[ly:ly + ih, lx:lx + iw, :3]).copy()
+                                          if ok else None)
+                if any(im is None for im in st.inline_imgs):
+                    st.inline_imgs = []
             cached = self._plates.get(it.key)
             if (cached is not None and all(abs(a - b) <= 3 for a, b in zip(cached[0], region))
                     and _plate_still_valid(cached[1], cached[2], frame)):
                 _, plate, prect, bz, alpha = cached
             else:
                 local = (region[0] - frame.left, region[1] - frame.top, region[2], region[3])
-                erase = None
+                erase = []
                 if st.icon_rect:
                     ix, iy, iw, ih = st.icon_rect
-                    erase = [(ix - frame.left, iy - frame.top, iw, ih)]  # el icono, entero
+                    erase.append((ix - frame.left, iy - frame.top, iw, ih))  # el icono, entero
+                if st.inline_imgs:  # los de dentro de la frase se vuelven a dibujar dentro de la traducción
+                    erase += [(ix - frame.left, iy - frame.top, iw, ih) for ix, iy, iw, ih in st.inline_rects]
+                erase = erase or None
                 try:
                     got = clean_plate(frame.image, local, st.fg, st.bg, st.line_h, with_alpha=True, erase=erase)
                 except Exception:

@@ -19,6 +19,12 @@ from dataclasses import dataclass, field
 _PREFIX = ["Zor", "Vex", "Quil", "Brak", "Dov", "Jun", "Kel", "Mir", "Tav", "Xan", "Pol", "Gur"]
 _SUFFIX = ["bak", "rix", "mot", "nel", "vor", "dun", "sik", "lom", "tar", "wen", "gip", "zut"]
 PSEUDONYMS = [p + s for p in _PREFIX for s in _SUFFIX]
+_KEY_MARK = re.compile(r"\[([A-Z0-9*]{1,2})\]")  # icono de tecla dentro de la frase ("Pulsa [Q] para…")
+
+
+def _keep_keys(xml_text: str) -> str:
+    """Los iconos de tecla tampoco se traducen ni se pierden (DeepL)."""
+    return _KEY_MARK.sub(lambda m: f"<keep>{m.group()}</keep>", xml_text)
 
 
 def _boundary_pattern(term: str) -> str:
@@ -74,7 +80,7 @@ class TermProtector:
     def prepare(self, text: str, xml: bool = False) -> Prepared:
         found = self.terms_in(text)
         if not found:
-            return Prepared(text, html.escape(text, quote=False) if xml else text, xml=xml)
+            return Prepared(text, _keep_keys(html.escape(text, quote=False)) if xml else text, xml=xml)
         if xml:
             parts, last = [], 0
             for m in self._regex.finditer(text):
@@ -82,7 +88,7 @@ class TermProtector:
                 parts.append(f"<keep>{html.escape(self.output_for(m.group()), quote=False)}</keep>")
                 last = m.end()
             parts.append(html.escape(text[last:], quote=False))
-            return Prepared(text, "".join(parts), xml=True)
+            return Prepared(text, _keep_keys("".join(parts)), xml=True)
 
         lowered = text.lower()
         pool = [p for p in PSEUDONYMS if p.lower() not in lowered]

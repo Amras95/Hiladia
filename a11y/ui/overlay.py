@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from dataclasses import dataclass, replace
 
@@ -35,7 +36,10 @@ SETTLE = 0.15             # s: espera antes de poner la traducción completa de 
 REVEAL_CPS = 90.0         # letras por segundo al "escribir" la traducción (más rápido si es larga)
 REVEAL_MAX = 0.35         # s: tiempo máximo en escribir una traducción entera
 GONE_BLOCK = 1.2          # s: tras desaparecer, no se vuelve a poner por una lectura antigua del OCR
+TRACK_TRUST = 0.35       # s: tras moverlo el rastreador, su posición vale más que la (atrasada) del OCR
+MOVED_REACH = 6.0         # un texto que se desplaza hasta 6 alturas de línea sigue siendo el mismo
 TRACKED_PERSIST = 0.45    # s: si el rastreador deja de verlo y el OCR tampoco lo lee, se quita
+_KEY_MARK = re.compile(r"\[([A-Za-z0-9*]{1,2})\]")  # icono de tecla dentro de la frase ("[Q]")
 SMOOTH = [True]           # Ajustes → «Transiciones suaves» (lista para poder cambiarlo en caliente)
 
 
@@ -223,6 +227,14 @@ class OverlayBase(QWidget):
             heir = next((self.entries[k] for k in olds
                          if _grows(self.entries[k].item.key, it.key) or _similar(self.entries[k].item.key, it.key)),
                         None)
+            if heir is None:
+                # El mismo texto, ya traducido, que se ha desplazado (menú que entra deslizándose, bocadillo que
+                # sigue a un personaje): no es un texto nuevo. Conserva su parche, que se mueve hasta el sitio
+                # nuevo, sin desvanecerse ni volver a "escribirse".
+                moved = self._moved_twin(it, on_screen)
+                if moved is not None:
+                    heir = moved
+                    olds.append(moved.item.key)
             if heir is not None:
                 on_screen.add(heir.item.key)
                 if self._should_wait(heir, it, now):
@@ -250,6 +262,25 @@ class OverlayBase(QWidget):
                         self._fade_out(k, now)
         self._start_anim()
         self.update()
+
+    def _moved_twin(self, it: TranslatedItem, on_screen: set) -> _Entry | None:
+        """Entrada del mismo texto (o casi: el OCR lee peor lo que se mueve) en otra posición cercana."""
+        x, y, w, h = it.rect
+        best, best_d = None, None
+        for k, e in self.entries.items():
+            if k in on_screen:
+                continue  # sigue en pantalla con su clave: es otro texto
+            ex, ey, ew, eh = e.item.rect
+            if not (0.8 <= w / max(1, ew) <= 1.25 and 0.8 <= h / max(1, eh) <= 1.25):
+                continue
+            same = (k == it.key or (it.translation and it.translation == e.item.translation)
+                    or _similar(k, it.key))
+            if not same:
+                continue
+            d = ((x - ex) ** 2 + (y - ey) ** 2) ** 0.5
+            if d <= MOVED_REACH * max(h, eh) and (best_d is None or d < best_d):
+                best, best_d = e, d
+        return best
 
     def _new_entry(self, it: TranslatedItem, now: float, heir: _Entry | None) -> _Entry:
         e = _Entry(it, now, now)
@@ -281,8 +312,9 @@ class OverlayBase(QWidget):
         return True
 
     def _refresh(self, e: _Entry, it: TranslatedItem, now: float) -> None:
-        if now - e.tracked_at < 1.0 and e.item.rect[2:] == it.rect[2:]:
-            # el rastreador sabe dónde está AHORA; la lectura del OCR es de hace un momento
+        if now - e.tracked_at < TRACK_TRUST and e.item.rect[2:] == it.rect[2:]:
+            # el rastreador lo está moviendo y sabe dónde está AHORA; la lectura del OCR es de hace un momento.
+            # (Si hace rato que no lo mueve, vale el OCR: el texto ya se paró donde lo ha leído.)
             it = replace(it, rect=e.item.rect)
         if (it.translation or "") != (e.item.translation or ""):
             # traducción mejor (la buena llegó en segundo plano): se reescribe desde donde cambia
@@ -395,14 +427,17 @@ class OverlayBase(QWidget):
     def _step_motion(e: _Entry, now: float, dt: float) -> bool:
         """Acerca la posición dibujada a la real, adelantándose un poco si el texto se está moviendo."""
         x, y, w, h = e.item.rect
-        lead = min(now - e.tracked_at, 0.08) if now - e.tracked_at < 0.25 else 0.0
+        tracking = now - e.tracked_at < 0.25
+        # el rastreador va unos ~30 ms por detrás de la pantalla: se adelanta un poco en la dirección del movimiento
+        lead = min(now - e.tracked_at + 0.03, 0.1) if tracking else 0.0
         tx, ty = x + e.vel[0] * lead, y + e.vel[1] * lead
         sx, sy = e.shown[0], e.shown[1]
         dx, dy = tx - sx, ty - sy
         if abs(dx) > 300 or abs(dy) > 300:   # salto grande (otro sitio): directo
             sx, sy = tx, ty
         else:
-            k = min(1.0, dt * 22.0)          # ~45 ms para alcanzarlo
+            # siguiendo al rastreador, casi pegado (~30 ms); si no, un poco más suave (~45 ms)
+            k = min(1.0, dt * (34.0 if tracking else 22.0))
             sx, sy = sx + dx * k, sy + dy * k
         e.shown = [sx, sy, float(w), float(h)]
         return abs(tx - sx) > 0.5 or abs(ty - sy) > 0.5
@@ -626,6 +661,16 @@ class InplaceOverlay(OverlayBase):
         # Botones con icono de tecla cuyo fondo se ha limpiado: se recolocan icono y texto (fila entera)
         icon_items = [d for d in drawn if self._icon_ready(d[0])]
         if icon_items:
+            # los botones sin icono de la misma fila también se colocan con ellos (si no, al recolocar la fila
+            # un texto más largo pisaría al de al lado: "Reproducción automática" encima de "Historial")
+            boxes_i = [self._to_local(d[0].rect) for d in icon_items]
+            for d in drawn:
+                if any(d is c for c in icon_items) or not self._row_companion(d[0]):
+                    continue
+                b = self._to_local(d[0].rect)
+                if any(min(b.bottom(), ib.bottom()) - max(b.y(), ib.y()) > 0.5 * min(b.height(), ib.height())
+                       and 0.7 <= b.height() / max(1.0, ib.height()) <= 1.4 for ib in boxes_i):
+                    icon_items.append(d)
             ids = {id(d[0]) for d in icon_items}
             others = [self._to_local(d[0].rect) for d in drawn if id(d[0]) not in ids]
             self._paint_icon_rows(p, icon_items, dpr, others)
@@ -651,6 +696,13 @@ class InplaceOverlay(OverlayBase):
     def _icon_ready(self, item: TranslatedItem) -> bool:
         st = item.style
         return (st is not None and getattr(st, "icon_img", None) is not None and bool(getattr(st, "icon_rect", ()))
+                and self._plate_for(item) is not None)
+
+    def _row_companion(self, item: TranslatedItem) -> bool:
+        """Botón sin icono que puede ir en una fila de botones con icono: una línea, corto, con fondo limpio."""
+        st = item.style
+        return (st is not None and st.lines <= 1 and getattr(item, "role", "") != "dialogue"
+                and not getattr(st, "inline_imgs", None) and len((item.translation or "").split()) <= 4
                 and self._plate_for(item) is not None)
 
     def _label_font(self, item: TranslatedItem, dpr: float) -> tuple[QFont, QColor]:
@@ -691,9 +743,13 @@ class InplaceOverlay(OverlayBase):
             for it, alpha, _ in row:
                 font, fg = self._label_font(it, dpr)
                 match = self._match
-                icon = self._to_local(it.style.icon_rect)
                 text_box = self._to_local(it.rect)
-                gap = max(3.0, text_box.x() - icon.right())
+                if self._icon_ready(it):
+                    icon = self._to_local(it.style.icon_rect)
+                    gap = max(3.0, text_box.x() - icon.right())
+                else:  # botón sin icono en la misma fila
+                    icon = QRectF(text_box.x(), text_box.y(), 0.0, text_box.height())
+                    gap = 0.0
                 width = QFontMetrics(font).horizontalAdvance(it.translation or "")
                 layout.append([it, alpha, font, fg, match, icon, text_box, gap, width])
             # de derecha a izquierda, desde donde acababa el último botón (o el borde de la pantalla)
@@ -727,9 +783,10 @@ class InplaceOverlay(OverlayBase):
                 p.drawImage(where, qimg)                          # fondo sin el icono ni el texto original
             for it, alpha, font, fg, match, icon, text_box, gap, width, text_x, icon_x in layout:
                 p.setOpacity(alpha)
-                arr = it.style.icon_img
-                img = QImage(arr.data, arr.shape[1], arr.shape[0], int(arr.strides[0]), QImage.Format_BGR888)
-                p.drawImage(QRectF(icon_x, icon.y(), icon.width(), icon.height()), img)
+                arr = it.style.icon_img if icon.width() > 0 else None
+                if arr is not None:
+                    img = QImage(arr.data, arr.shape[1], arr.shape[0], int(arr.strides[0]), QImage.Format_BGR888)
+                    p.drawImage(QRectF(icon_x, icon.y(), icon.width(), icon.height()), img)
                 self._match = match
                 p.setFont(font)
                 target = QRectF(text_x, text_box.y() - text_box.height() * 0.2, width + 4, text_box.height() * 1.4)
@@ -769,6 +826,9 @@ class InplaceOverlay(OverlayBase):
             fg = QColor(self.cfg.text_color)
             start_px = max(11, int(self.cfg.font_size * 96 / 72))
 
+        if st is not None and getattr(st, "inline_imgs", None) and self.cfg.match_game_style:
+            self._paint_inline(p, box, text, st, start_px, bg, fg, right_limit, dpr)
+            return
         width = int(max(box.width(), 60))
         single = st is not None and st.lines <= 1 and "\n" not in text
         if single:
@@ -815,6 +875,110 @@ class InplaceOverlay(OverlayBase):
 
         self._draw_patch(p, box, width, br, px, font, text, bg, fg)
 
+    # ------------------------------------------------- iconos de tecla dentro de la frase
+    @staticmethod
+    def _inline_tokens(text: str, n_icons: int) -> list[tuple[str, object]]:
+        """Palabras e iconos en orden: «usar [Q] y» -> "usar ", icono 0, " ", "y"."""
+        parts: list[tuple[str, object]] = []
+        pos = idx = 0
+        for m in _KEY_MARK.finditer(text):
+            if idx >= n_icons:
+                break
+            if m.start() > pos:
+                parts.append(("t", text[pos:m.start()]))
+            parts.append(("i", idx))
+            idx, pos = idx + 1, m.end()
+        if pos < len(text):
+            parts.append(("t", text[pos:]))
+        while idx < n_icons:  # el traductor perdió el marcador: el icono, al final
+            parts += [("t", " "), ("i", idx)]
+            idx += 1
+        tokens: list[tuple[str, object]] = []
+        for kind, v in parts:
+            if kind == "i":
+                tokens.append((kind, v))
+            else:
+                tokens += [("t", w) for w in re.findall(r"\S+\s*|\s+", v)]
+        return tokens
+
+    def _inline_layout(self, tokens, imgs, px: int, width: float, icon_h: float):
+        font = self._font_px(px)
+        fm = QFontMetrics(font)
+        ih = min(icon_h, fm.height() * 1.1)
+        lines: list[list] = [[]]
+        x = 0.0
+        for kind, v in tokens:
+            if kind == "i":
+                arr = imgs[v]
+                w = ih * arr.shape[1] / max(1, arr.shape[0])
+            else:
+                w = fm.horizontalAdvance(v)
+            if lines[-1] and x + w > width and not (kind == "t" and not v.strip()):
+                lines.append([])
+                x = 0.0
+            if not lines[-1] and kind == "t" and not v.strip():
+                continue  # sin espacios al principio de la línea
+            lines[-1].append((kind, v, w))
+            x += w
+        widest = max((sum(t[2] for t in ln) for ln in lines), default=0.0)
+        return font, fm, ih, lines, widest
+
+    def _paint_inline(self, p: QPainter, box: QRectF, text: str, st, start_px: int, bg: QColor, fg: QColor,
+                      right_limit: float, dpr: float) -> None:
+        """Frase con iconos de tecla dentro ("Pulsa [Q] para…"): una sola letra para toda la frase y los
+        iconos dibujados en su sitio dentro de la traducción."""
+        imgs = st.inline_imgs
+        tokens = self._inline_tokens(text, len(imgs))
+        single = st.lines <= 1
+        width = max(box.width(), right_limit - box.x()) if single else max(box.width(), 60.0)
+        icon_h = max(r[3] for r in st.inline_rects) / dpr
+        min_px = max(9, int(start_px * 0.65))
+        chosen = None
+        for px in range(int(start_px), min_px - 1, -1):
+            got = self._inline_layout(tokens, imgs, px, width, icon_h)
+            font, fm, ih, lines, widest = got
+            chosen = (px, got)
+            fits = len(lines) == 1 if single else len(lines) * fm.lineSpacing() <= box.height() * 1.1 + 1
+            if fits and (not single or widest <= box.width() * 1.12 or px <= start_px * 0.75):
+                break
+        px, (font, fm, ih, lines, widest) = chosen
+        total_h = len(lines) * fm.lineSpacing()
+        target = QRectF(box.x(), box.y(), max(box.width(), widest + 4), max(box.height(), total_h))
+        plate = self._plate
+        if plate is not None:
+            qimg, where, _busy = plate
+            p.drawImage(where, qimg)
+        else:
+            pad = max(4.0, px * 0.3)
+            p.setPen(Qt.NoPen)
+            p.setBrush(bg)
+            p.drawRoundedRect(target.adjusted(-pad, -pad * 0.3, pad, pad * 0.3), 5, 5)
+        top = box.y() + (box.height() - total_h) / 2 if single else box.y()
+        chars = getattr(self, "_chars", None)
+        left = len(text) + len(imgs) if chars is None else chars
+        shadow = QColor(0, 0, 0, 150) if fg.lightnessF() > 0.5 else QColor(255, 255, 255, 110)
+        off = max(1.0, px / 22)
+        p.setFont(font)
+        for n, line in enumerate(lines):
+            base = top + n * fm.lineSpacing() + fm.ascent()
+            x = box.x()
+            for kind, v, w in line:
+                if left <= 0:
+                    return
+                if kind == "i":
+                    arr = imgs[v]
+                    img = QImage(arr.data, arr.shape[1], arr.shape[0], int(arr.strides[0]), QImage.Format_BGR888)
+                    p.drawImage(QRectF(x, base - fm.ascent() + (fm.height() - ih) / 2, w, ih), img)
+                    left -= 1
+                else:
+                    piece = v[:left]
+                    p.setPen(shadow)
+                    p.drawText(QPointF(x + off, base + off), piece)
+                    p.setPen(fg)
+                    p.drawText(QPointF(x, base), piece)
+                    left -= len(v)
+                x += w
+
     def _plate_for(self, item: TranslatedItem):
         """Fondo del juego sin las letras (QImage y dónde dibujarlo), si hay y el texto no se ha movido."""
         st = item.style
@@ -823,10 +987,15 @@ class InplaceOverlay(OverlayBase):
             return None
         ax, ay = st.plate_anchor
         dx, dy = item.rect[0] - ax, item.rect[1] - ay
-        if abs(dx) > 4 or abs(dy) > 4:
-            return None  # el texto se ha movido: ese trozo de fondo ya no es el de debajo
-        source = st.plate
         live = self._live_plates.get(item.key)
+        if abs(dx) > 4 or abs(dy) > 4:
+            # El texto se ha movido. Si lo sigue el rastreador, el fondo limpio va con él (el rastreador lo
+            # rehace en cada fotograma en la posición nueva si el de debajo cambia); si no, ese trozo de fondo
+            # ya no es el de debajo.
+            e = self.entries.get(item.key)
+            if e is None or time.monotonic() - e.tracked_at > 1.0:
+                return None
+        source = st.plate
         if live is not None and time.monotonic() - live[1] < 0.3 and live[0].shape == st.plate.shape:
             source = live[0]  # el fondo se está animando: el de este fotograma
         img = self._plate_cache.get(id(source))

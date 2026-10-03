@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -18,6 +18,9 @@ class OcrLine:
     confidence: float = 1.0
     bg: tuple[int, int, int] | None = None  # color de fondo alrededor (para separar bloques distintos)
     fg: tuple[int, int, int] | None = None  # color de las letras (el nombre del personaje suele ir en otro)
+    # Iconos de tecla en mitad de la frase ("Pulsa [Q] para…"): (x, y, w, h) en la imagen, en orden;
+    # en el texto van como «[Q]» (o «[*]» si no se leyó la letra)
+    icons: list = field(default_factory=list)
 
 
 class OcrEngine(ABC):

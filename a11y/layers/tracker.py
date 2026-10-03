@@ -26,13 +26,16 @@ class _Target:
     template: np.ndarray | None = None
     lost: int = 0
     gone_reported: bool = False
+    vel: tuple = (0.0, 0.0)          # px por fotograma (para buscarlo donde va a estar, no donde estaba)
+    alt: Rect | None = None          # posición que dio el OCR con la foto nueva: también se busca ahí
 
 
+TRACK_SCALE = 0.5  # el rastreador trabaja a media resolución (y las fotos de los textos, igual)
 GONE_FRAMES = 3  # fotogramas seguidos sin encontrar el texto para darlo por desaparecido (~0,1 s)
 
 
 class TextTracker:
-    def __init__(self, scale: float = 0.5, threshold: float = 0.7, max_targets: int = 12):
+    def __init__(self, scale: float = TRACK_SCALE, threshold: float = 0.7, max_targets: int = 12):
         self.scale = scale
         self.threshold = threshold
         self.max_targets = max_targets
@@ -40,18 +43,33 @@ class TextTracker:
         self.gone: list[str] = []      # textos que acaban de desaparecer (en la última actualización)
         self.present: list[str] = []   # textos encontrados en su sitio en la última actualización
 
-    def set_targets(self, items: list[tuple[str, Rect]]) -> None:
-        """Textos que hay que seguir (los que tienen traducción en pantalla), con la posición del OCR."""
-        wanted = dict(items[: self.max_targets])
+    def set_targets(self, items: list[tuple]) -> None:
+        """Textos que hay que seguir (los que tienen traducción en pantalla), con la posición del OCR y, si la
+        hay, su "foto" sacada de la MISMA imagen que leyó el OCR (clave, rect[, foto]).
+
+        La foto tiene que ser de esa imagen: si se sacara después, en un menú que entra deslizándose el texto
+        ya estaría en otro sitio y se fotografiaría el fondo (y el parche se quedaría clavado ahí).
+        """
+        wanted = {}
+        for entry in items[: self.max_targets]:
+            key, rect = entry[0], tuple(entry[1])
+            wanted[key] = (rect, entry[2] if len(entry) > 2 else None)
         for key in [k for k in self.targets if k not in wanted]:
             del self.targets[key]
-        for key, rect in wanted.items():
+        for key, (rect, tpl) in wanted.items():
             t = self.targets.get(key)
+            if tpl is not None and (tpl.ndim != 2 or float(tpl.std()) <= 8):
+                tpl = None
             if t is None:
-                self.targets[key] = _Target(key, rect)
+                self.targets[key] = _Target(key, rect, tpl)
+            elif tpl is not None:
+                # foto nueva del texto: se busca cerca de donde lo ve el rastreador y de donde lo leyó el OCR
+                t.template, t.alt = tpl, rect
+                if t.lost > 3:
+                    t.rect, t.lost, t.gone_reported, t.vel = rect, 0, False, (0.0, 0.0)
             elif t.lost > 3 or t.template is None:
                 # el rastreador lo perdió: manda la posición del OCR y se toma una foto nueva
-                t.rect, t.template, t.lost, t.gone_reported = rect, None, 0, False
+                t.rect, t.template, t.lost, t.gone_reported, t.vel = rect, None, 0, False, (0.0, 0.0)
 
     def update(self, gray: np.ndarray, origin: tuple[int, int]) -> dict[str, Rect]:
         """`gray`: imagen en grises de la fuente; `origin`: su esquina en el escritorio. Devuelve lo que se movió."""
@@ -76,24 +94,45 @@ class TextTracker:
                         t.template = patch.copy()
                 continue
             th, tw = t.template.shape[:2]
-            mx, my = max(int(40 * s), tw // 2), max(int(30 * s), th)
-            x0, y0 = max(0, rx - mx), max(0, ry - my)
-            x1, y1 = min(W, rx + tw + mx), min(H, ry + th + my)
-            if x1 - x0 < tw or y1 - y0 < th:
-                self._miss(t)
-                continue
-            res = cv2.matchTemplate(small[y0:y1, x0:x1], t.template, cv2.TM_CCOEFF_NORMED)
-            _, score, _, loc = cv2.minMaxLoc(res)
-            if score < self.threshold:
+            vx, vy = t.vel
+            centers = [(rx + int(round(vx * s)), ry + int(round(vy * s)))]   # donde debería estar ya
+            if t.alt is not None:
+                centers.append((int((t.alt[0] - ox) * s), int((t.alt[1] - oy) * s)))
+                t.alt = None
+            mx = max(int(40 * s), tw // 2) + int(abs(vx) * s)
+            my = max(int(30 * s), th) + int(abs(vy) * s)
+            best = None
+            for cx, cy in centers:
+                x0, y0 = max(0, cx - mx), max(0, cy - my)
+                x1, y1 = min(W, cx + tw + mx), min(H, cy + th + my)
+                if x1 - x0 < tw or y1 - y0 < th:
+                    continue
+                res = cv2.matchTemplate(small[y0:y1, x0:x1], t.template, cv2.TM_CCOEFF_NORMED)
+                _, score, _, loc = cv2.minMaxLoc(res)
+                if best is None or score > best[0]:
+                    best = (score, x0 + loc[0], y0 + loc[1])
+            if best is None or best[0] < self.threshold:
+                t.vel = (0.0, 0.0)
                 self._miss(t)
                 continue
             t.lost = 0
             self.present.append(t.key)
-            nx, ny = int(round((x0 + loc[0]) / s)) + ox, int(round((y0 + loc[1]) / s)) + oy
-            if abs(nx - x) >= 2 or abs(ny - y) >= 2:
+            nx, ny = int(round(best[1] / s)) + ox, int(round(best[2] / s)) + oy
+            dx, dy = nx - x, ny - y
+            if abs(dx) >= 2 or abs(dy) >= 2:
+                t.vel = (0.5 * vx + 0.5 * dx, 0.5 * vy + 0.5 * dy)
                 t.rect = (nx, ny, w, h)
                 moved[t.key] = t.rect
+            else:
+                t.vel = (0.5 * vx, 0.5 * vy)
         return moved
+
+    def offset(self, key: str, anchor) -> tuple[int, int]:
+        """Cuánto se ha movido el texto desde `anchor` (donde estaba al sacar su fondo limpio)."""
+        t = self.targets.get(key)
+        if t is None or not anchor:
+            return 0, 0
+        return t.rect[0] - anchor[0], t.rect[1] - anchor[1]
 
     def _miss(self, t: _Target) -> None:
         """No está donde estaba ni cerca: si sigue así unos fotogramas, el texto ha desaparecido
@@ -143,16 +182,19 @@ if Signal is not None:
         def stop(self) -> None:
             self._stop = True
 
-        def _animate_plates(self, frame) -> None:
-            """Fondos que se animan (botón que parpadea): se recalcula el fondo limpio en cada fotograma."""
+        def _animate_plates(self, frame, tracker=None) -> None:
+            """Fondos que se animan (botón que parpadea) o que se mueven con su texto (menú que entra
+            deslizándose): se recalcula el fondo limpio en cada fotograma, en la posición actual del texto."""
             from .plate import animate_plate
 
             with self._lock:
                 plates = list(self._plates)
             out: dict = {}
             H, W = frame.image.shape[:2]
-            for key, plate, alpha, (px, py, pw, ph) in plates:
-                x, y = px - frame.left, py - frame.top
+            for entry in plates:
+                key, plate, alpha, (px, py, pw, ph) = entry[:4]
+                dx, dy = tracker.offset(key, entry[4]) if (tracker is not None and len(entry) > 4) else (0, 0)
+                x, y = px + dx - frame.left, py + dy - frame.top
                 if x < 0 or y < 0 or x + pw > W or y + ph > H or alpha is None:
                     continue
                 live = animate_plate(plate, alpha, frame.image[y:y + ph, x:x + pw])
@@ -198,7 +240,7 @@ if Signal is not None:
                             if moved and self.track_moves:
                                 self.moved.emit(moved)
                             if has_plates:
-                                self._animate_plates(frame)
+                                self._animate_plates(frame, tracker)
                             can_vanish = getattr(grabber, "using", "") == "wgc" or bool(
                                 self.gone_allowed and self.gone_allowed())
                             if tracker.gone and can_vanish:

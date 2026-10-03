@@ -218,6 +218,7 @@ except ImportError:  # pragma: no cover
     Signal = None  # type: ignore[assignment]
 
 _RETIRED: list = []
+_MATCH_LOCK = threading.Lock()  # las búsquedas de letra no se solapan entre hilos
 
 if Signal is not None:
     class _MatchThread(QThread):
@@ -252,7 +253,8 @@ if Signal is not None:
                     sig, sample, ink_h, line_h, text = self._jobs.popleft()
                 t0 = time.perf_counter()
                 try:
-                    m = best_match(sample, ink_h, line_h, text, self.families)
+                    with _MATCH_LOCK:  # una búsqueda a la vez (otra partida aún cerrándose, por ejemplo)
+                        m = best_match(sample, ink_h, line_h, text, self.families)
                 except Exception:
                     log.exception("Error buscando la letra del juego")
                     m = None
