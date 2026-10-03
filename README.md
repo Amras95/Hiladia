@@ -166,6 +166,11 @@ posición:
   0,7 s, la completa espera un momento a que el texto termine y aparece «escribiéndose», con un fundido suave.
   Se puede desactivar en *Ajustes → Apariencia → Transiciones suaves*.
 
+### El título del juego no se traduce
+
+El logotipo del juego (y su nombre dentro de las frases) se deja tal cual. La app saca el nombre del título de la
+ventana y de la búsqueda en internet, así que no hay que configurarlo.
+
 ### Fondo natural
 
 En el modo «Encima del texto», la traducción no lleva un recuadro de color: la app copia el fondo que hay detrás

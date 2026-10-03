@@ -20,7 +20,7 @@ from ..fan import FanIndex, FanStore
 from ..glossary import Glossary, GlossaryView, game_id_for
 from ..layers import LAYERS
 from ..layers.tracker import TrackerWorker
-from ..layers.translation import PipelineWorker, StepResult, TranslationPipeline
+from ..layers.translation import GameTitle, PipelineWorker, StepResult, TranslationPipeline
 from ..ocr import create_ocr
 from ..platform import IS_WINDOWS, win32
 from ..translate import LANGUAGES, TRANSLATORS, TranslationCache, TranslationService, create_translator, missing_key
@@ -415,6 +415,8 @@ class MainWindow(QMainWindow):
         gcfg = copy.deepcopy(self.cfg.glossary)
         cache, glossary = self.cache, self.glossary
         fan_index = FanIndex(self._fan_packs())
+        info = self.glossary.web_info(self.cfg.glossary.game) or {}
+        titles = [self.game_title(), info.get("label", ""), info.get("query", "")]
         ocfg = self.cfg.overlay
         make_plates = ocfg.mode == "inplace" and ocfg.match_game_style and ocfg.natural_background
 
@@ -459,12 +461,15 @@ class MainWindow(QMainWindow):
                     log.warning("Traductor local de reserva no disponible: %s", exc)
             view = GlossaryView(glossary, gcfg.game, auto_learn=gcfg.auto_learn, threshold=gcfg.threshold,
                                 enabled=gcfg.enabled, lang=tcfg.source_lang)
-            view.extra_terms = fan_index.glossary
+            title = GameTitle(titles, tcfg.source_lang)
+            # el nombre del juego tampoco se traduce dentro de las frases ("…de Ace Attorney…")
+            view.extra_terms = {**{ph: None for ph in title.phrases}, **fan_index.glossary}
             service = TranslationService(translator, cache, tcfg.source_lang, tcfg.target_lang, view, fallback, fast,
                                          fan=fan_index)
             progress("Traduciendo")
             pipeline = TranslationPipeline(grabber, ocr, service, tcfg)
             pipeline.make_plates = make_plates
+            pipeline.game_title = title
             if live_note:
                 pipeline.live_note = ("Traducción en directo no disponible: " + live_note +
                                       ". El texto se traducirá cuando termine de escribirse.")

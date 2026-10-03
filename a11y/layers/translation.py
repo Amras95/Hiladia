@@ -64,6 +64,48 @@ class TranslatedItem:
     stuck: bool = False       # el traductor no supo traducirlo: no se espera traducción (no es "pendiente")
 
 
+_TITLE_TOKEN = re.compile(r"[^\W_]+")
+# Palabras que acompañan al título en la ventana o en la tienda pero no forman parte del logotipo
+_TITLE_EXTRAS = {"collection", "remastered", "hd", "remaster", "edition", "deluxe", "definitive", "trilogy",
+                 "anniversary", "remake", "complete", "goty", "steam", "windows", "pc", "launcher"}
+
+
+class GameTitle:
+    """El nombre del juego (título de la ventana, nombre en Wikidata…): su logotipo no se traduce."""
+
+    def __init__(self, titles: list[str], lang: str = "en"):
+        self.lang = lang
+        self.words: set[str] = set()
+        self.phrases: list[str] = []
+        for t in titles:
+            t = (t or "").strip()
+            toks = _TITLE_TOKEN.findall(t.casefold())
+            if not toks or len(toks) > 12:
+                continue
+            self.words.update(toks)
+            self.phrases.append(t)
+            core = [w for w in t.split() if w.casefold().strip(":-–") not in _TITLE_EXTRAS]
+            if 2 <= len(core) < len(t.split()):
+                self.phrases.append(" ".join(core))  # "Ace Attorney Investigations" (sin "Collection")
+        self.phrases = list(dict.fromkeys(self.phrases))
+
+    def __bool__(self) -> bool:
+        return bool(self.words)
+
+    def matches(self, text: str) -> bool:
+        """¿Es (un trozo de) el logotipo? Todas sus palabras son del título: "Ace", "INVESTIGATIONS"…"""
+        toks = _TITLE_TOKEN.findall(text.casefold())
+        if not toks or len(toks) > 8 or not all(t in self.words for t in toks):
+            return False
+        if len(toks) == 1:
+            # una palabra suelta: solo si no es una palabra corriente ("New", "Game", "The"…)
+            from ..glossary.extract import word_frequency
+
+            f = word_frequency(toks[0], self.lang)
+            return len(toks[0]) >= 3 and (f is None or f < 5.0)
+        return True
+
+
 def style_signature(st: TextStyle) -> str:
     """Textos del mismo tamaño y color suelen usar la misma letra (diálogos, nombres, menús…)."""
     q = lambda c: "".join(f"{v // 48:x}" for c_ in [c] for v in c_)  # noqa: E731 - color en 6 niveles
@@ -210,6 +252,7 @@ class TranslationPipeline:
         self.active_provider: Callable[[], bool] | None = None
         self.font_samples = True                 # enviar muestras para imitar la letra del juego
         self.make_plates = False                 # reconstruir el fondo de detrás del texto (modo "encima")
+        self.game_title: GameTitle | None = None  # el logotipo/título del juego no se traduce
         self._plates: dict[str, tuple] = {}      # clave -> (rect, plate, plate_rect, busy)
         self._sampled: dict[str, int] = {}       # estilo -> muestras enviadas
 
@@ -417,6 +460,10 @@ class TranslationPipeline:
             if self.glossary.version != self._glossary_version:
                 self._glossary_version = self.glossary.version
                 self._translations.clear()  # se retraduce con los términos protegidos (la caché sigue valiendo)
+        if self.game_title:
+            for k in keys:
+                if k not in self._translations and self.game_title.matches(k):
+                    self._translations[k] = k  # igual que el original: no se tapa ni se pide traducción
         unknown = [k for k in keys if k not in self._translations]
         if unknown:
             self._translations.update(self.service.cached(unknown))

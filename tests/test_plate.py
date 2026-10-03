@@ -55,3 +55,52 @@ def test_pipeline_attaches_plate_to_translated_items():
     assert st.plate is not None and st.plate_anchor == (135, 275)
     assert st.plate_rect[0] >= 100 and st.plate_rect[1] >= 200     # en coordenadas del escritorio
     assert items[1].style.plate is None                              # sin traducción: no hace falta
+
+
+def test_game_title_is_not_translated():
+    from a11y.capture import Frame
+    from a11y.config import TranslationConfig
+    from a11y.layers.translation import GameTitle, TranslationPipeline
+    from a11y.ocr import OcrEngine, OcrLine
+    from a11y.translate import TranslationService, Translator
+
+    title = GameTitle(["Ace Attorney Investigations Collection"])
+    assert title.matches("Ace") and title.matches("INVESTIGATIONS") and title.matches("Ace Attorney")
+    assert not title.matches("Continue") and not title.matches("Title Selection")
+    assert not title.matches("Collection of evidence")
+    assert "Ace Attorney Investigations" in title.phrases
+
+    class Logo(OcrEngine):
+        def recognize(self, img):
+            return [OcrLine("Ace", 1240, 190, 120, 80, 0.9), OcrLine("INVESTIGATIONS", 1380, 340, 300, 40, 0.9),
+                    OcrLine("Continue", 1520, 540, 130, 34, 0.9)]
+
+    class T(Translator):
+        name = "t"
+
+        def __init__(self):
+            self.sent = []
+
+        def translate_many(self, t, s, g):
+            self.sent += t
+            return [f"ES:{x}" for x in t]
+
+    class G:
+        def grab(self):
+            img = np.full((1080, 1920, 3), 40, np.uint8)
+            img[190:270, 1240:1360] = 230; img[340:380, 1380:1680] = 230; img[540:574, 1520:1650] = 230
+            img[200:260, 1250:1350] = 40; img[350:370, 1390:1670] = 40; img[548:566, 1530:1640] = 40
+            return Frame(img, 0, 0, (0, 0, 1920, 1080))
+
+        def close(self):
+            pass
+
+    tr = T()
+    p = TranslationPipeline(G(), Logo(), TranslationService(tr, None, "en", "es"),
+                            TranslationConfig(stability_passes=1, ignore_dimmed=False))
+    p.game_title = title
+    res = p.step()
+    by_key = {it.key: it.translation for it in res.items}
+    assert by_key["Ace"] == "Ace" and by_key["INVESTIGATIONS"] == "INVESTIGATIONS"  # se dejan tal cual
+    assert by_key["Continue"] == "ES:Continue"
+    assert tr.sent == ["Continue"]
