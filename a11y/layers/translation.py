@@ -40,6 +40,7 @@ class TextStyle:
     plate_rect: tuple = field(default=(), compare=False, repr=False)    # dónde va, en el escritorio
     plate_anchor: tuple = field(default=(), compare=False, repr=False)  # posición del texto al sacarlo
     plate_busy: float = field(default=0.0, compare=False, repr=False)   # cuánto dibujo tiene ese fondo
+    plate_alpha: object = field(default=None, compare=False, repr=False)  # dónde estaban las letras (0-255)
 
     def contrast(self) -> float:
         """Contraste WCAG entre letras y fondo (1 = invisible, 21 = negro sobre blanco)."""
@@ -670,20 +671,21 @@ class TranslationPipeline:
             cached = self._plates.get(it.key)
             if (cached is not None and all(abs(a - b) <= 3 for a, b in zip(cached[0], it.rect))
                     and _plate_still_valid(cached[1], cached[2], frame)):
-                _, plate, prect, bz = cached
+                _, plate, prect, bz, alpha = cached
             else:
                 local = (it.rect[0] - frame.left, it.rect[1] - frame.top, it.rect[2], it.rect[3])
                 try:
-                    got = clean_plate(frame.image, local, st.fg, st.bg, st.line_h)
+                    got = clean_plate(frame.image, local, st.fg, st.bg, st.line_h, with_alpha=True)
                 except Exception:
                     log.debug("No se pudo limpiar el fondo", exc_info=True)
                     got = None
                 if got is None:
                     continue
-                plate, (px, py, pw, ph) = got
+                plate, (px, py, pw, ph), alpha = got
                 prect, bz = (px + frame.left, py + frame.top, pw, ph), busy(plate)
-            keep[it.key] = (it.rect, plate, prect, bz)
+            keep[it.key] = (it.rect, plate, prect, bz, alpha)
             st.plate, st.plate_rect, st.plate_anchor, st.plate_busy = plate, prect, it.rect[:2], bz
+            st.plate_alpha = alpha
         self._plates = keep
 
     def close(self) -> None:

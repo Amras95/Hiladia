@@ -115,6 +115,7 @@ if Signal is not None:
         moved = Signal(dict)  # clave -> rect
         gone = Signal(list)   # claves de textos que ya no están en pantalla
         seen = Signal(list)   # claves de textos que siguen en su sitio (cada ~0,2 s)
+        plates = Signal(dict)  # clave -> fondo "limpio" al momento (o None: vuelve al guardado)
 
         def __init__(self, make_grabber, fps: int = 25):
             super().__init__()
@@ -123,6 +124,9 @@ if Signal is not None:
             self._stop = False
             self._lock = threading.Lock()
             self._pending: list[tuple[str, Rect]] | None = None
+            self._plates: list[tuple] = []            # (clave, fondo, máscara, rect) de los parches con fondo natural
+            self._animating: set[str] = set()
+            self.track_moves = True                   # mover los parches con el texto (Ajustes)
             self.active_provider = None
             # True si la captura no ve el overlay (si lo viera, el parche "taparía" el texto y parecería
             # que desapareció): solo entonces se avisa de los textos desaparecidos
@@ -132,8 +136,34 @@ if Signal is not None:
             with self._lock:
                 self._pending = list(items)
 
+        def set_plates(self, plates: list[tuple]) -> None:
+            with self._lock:
+                self._plates = list(plates)
+
         def stop(self) -> None:
             self._stop = True
+
+        def _animate_plates(self, frame) -> None:
+            """Fondos que se animan (botón que parpadea): se recalcula el fondo limpio en cada fotograma."""
+            from .plate import animate_plate
+
+            with self._lock:
+                plates = list(self._plates)
+            out: dict = {}
+            H, W = frame.image.shape[:2]
+            for key, plate, alpha, (px, py, pw, ph) in plates:
+                x, y = px - frame.left, py - frame.top
+                if x < 0 or y < 0 or x + pw > W or y + ph > H or alpha is None:
+                    continue
+                live = animate_plate(plate, alpha, frame.image[y:y + ph, x:x + pw])
+                if live is not None:
+                    out[key] = live
+                    self._animating.add(key)
+                elif key in self._animating:
+                    out[key] = None  # ya no se anima: vale el guardado
+                    self._animating.discard(key)
+            if out:
+                self.plates.emit(out)
 
         def run(self) -> None:
             import cv2
@@ -154,7 +184,9 @@ if Signal is not None:
                     if pending is not None:
                         tracker.set_targets(pending)
                     active = self.active_provider is None or self.active_provider()
-                    if tracker.targets and active:
+                    with self._lock:
+                        has_plates = bool(self._plates)
+                    if (tracker.targets or has_plates) and active:
                         try:
                             frame = grabber.grab(use_region=False)
                         except Exception:
@@ -163,8 +195,10 @@ if Signal is not None:
                         if frame is not None:
                             gray = cv2.cvtColor(frame.image, cv2.COLOR_BGR2GRAY)
                             moved = tracker.update(gray, (frame.left, frame.top))
-                            if moved:
+                            if moved and self.track_moves:
                                 self.moved.emit(moved)
+                            if has_plates:
+                                self._animate_plates(frame)
                             can_vanish = getattr(grabber, "using", "") == "wgc" or bool(
                                 self.gone_allowed and self.gone_allowed())
                             if tracker.gone and can_vanish:

@@ -175,3 +175,61 @@ def test_settled_screen_translates_on_the_first_reading():
     time.sleep(0.01)
     r = p.step()                  # la pantalla ya está quieta: se traduce en esta misma lectura
     assert r.items[0].translation == "ES:Load game"
+
+
+def test_pulsing_button_background_follows_the_animation():
+    """El botón «Continuar» se ilumina y se apaga: el fondo bajo la traducción tiene que hacer lo mismo."""
+    import cv2
+
+    from a11y.layers.plate import animate_plate, clean_plate
+
+    def button(level: float, text: bool):
+        img = np.zeros((120, 500, 3), np.uint8)
+        x = np.linspace(0, 1, 460, dtype=np.float32)
+        base = np.stack([60 + 40 * x, 40 + 20 * x, 150 + 60 * x], axis=1)        # degradado rojo (BGR)
+        img[20:100, 20:480] = np.clip(base * level, 0, 255).astype(np.uint8)[None]
+        img[20:100, 20:480:24] = np.clip(img[20:100, 20:480:24].astype(int) + 25, 0, 255)  # cuadros del botón
+        if text:
+            cv2.putText(img, "Continue", (150, 75), cv2.FONT_HERSHEY_SIMPLEX, 1.3, (240, 240, 240), 3, cv2.LINE_AA)
+        return img
+
+    rect = (145, 40, 200, 45)
+    plate, (x, y, w, h), alpha = clean_plate(button(1.0, True), rect, (240, 240, 240), (90, 50, 180), 45,
+                                             with_alpha=True)
+    for level in (1.0, 1.25, 1.5):                           # el brillo va subiendo
+        now = button(level, True)[y:y + h, x:x + w]
+        truth = button(level, False)[y:y + h, x:x + w].astype(np.float32)
+        live = animate_plate(plate, alpha, now)
+        if level == 1.0:
+            assert live is None                              # sin cambios: vale el fondo guardado
+            continue
+        static_err = np.abs(plate.astype(np.float32) - truth).mean()
+        live_err = np.abs(live.astype(np.float32) - truth).mean()
+        assert live_err < static_err * 0.35                  # sigue la animación
+        letters = alpha > 128
+        assert np.abs(live.astype(np.float32) - truth)[letters].mean() < 15   # sin dejar ver el texto original
+
+
+def test_overlay_draws_the_animated_background():
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from a11y.config import OverlayConfig
+    from a11y.layers.translation import StepResult, TextStyle, TranslatedItem
+    from a11y.ui.overlay import InplaceOverlay
+
+    QApplication.instance() or QApplication([])
+    ov = InplaceOverlay(OverlayConfig(mode="inplace"))
+    st = TextStyle((90, 50, 180), (240, 240, 240), 45)
+    st.plate = np.zeros((60, 200, 3), np.uint8)
+    st.plate_rect, st.plate_anchor, st.plate_alpha = (100, 100, 200, 60), (110, 110), np.zeros((60, 200), np.uint8)
+    item = TranslatedItem("Continue", "Continue", "Continuar", (110, 110, 180, 40), st)
+    ov.update_result(StepResult(items=[item]))
+    static_img = ov._plate_for(item)[0]
+    ov.apply_plates({"Continue": np.full((60, 200, 3), 200, np.uint8)})
+    live_img = ov._plate_for(item)[0]
+    assert live_img is not static_img and live_img.pixelColor(5, 5).red() == 200
+    ov.apply_plates({"Continue": None})                       # deja de animarse: vuelve el guardado
+    assert ov._plate_for(item)[0].pixelColor(5, 5).red() == 0

@@ -52,10 +52,11 @@ def text_mask(crop_bgr: np.ndarray, fg_rgb, bg_rgb, line_h: float,
     return cv2.dilate(mask, kernel)
 
 
-def clean_plate(img_bgr: np.ndarray, rect: Rect, fg_rgb, bg_rgb, line_h: float) -> tuple[np.ndarray, Rect] | None:
+def clean_plate(img_bgr: np.ndarray, rect: Rect, fg_rgb, bg_rgb, line_h: float, with_alpha: bool = False):
     """Copia del fondo de `rect` (coordenadas de la imagen) sin las letras, con un margen alrededor.
 
     Devuelve (imagen BGR, rectángulo que cubre) o None si no se puede (poco contraste, zona vacía…).
+    Con `with_alpha`, también la máscara de lo rellenado (0 = fondo copiado tal cual, 255 = donde había letras).
     """
     import cv2
 
@@ -86,7 +87,33 @@ def clean_plate(img_bgr: np.ndarray, rect: Rect, fg_rgb, bg_rgb, line_h: float) 
     alpha = cv2.GaussianBlur(mask.astype(np.float32) / 255.0, (0, 0), max(1.0, line_h * 0.04))
     alpha = np.clip(np.maximum(alpha, mask / 255.0), 0, 1)[..., None]
     plate = (filled.astype(np.float32) * alpha + crop.astype(np.float32) * (1 - alpha)).astype(np.uint8)
+    if with_alpha:
+        return plate, (x0, y0, x1 - x0, y1 - y0), (alpha[..., 0] * 255).astype(np.uint8)
     return plate, (x0, y0, x1 - x0, y1 - y0)
+
+
+def animate_plate(plate: np.ndarray, alpha: np.ndarray, current: np.ndarray) -> np.ndarray | None:
+    """El fondo del juego se está animando (un botón que se ilumina y se apaga…): fondo "limpio" al momento.
+
+    Fuera de las letras se usa la imagen ACTUAL del juego (idéntica, con su animación). Donde estaban las letras,
+    el relleno guardado se recolorea con el mismo cambio de color que ha tenido lo de alrededor.
+    Devuelve None si el fondo sigue como cuando se copió (no hace falta nada).
+    """
+    if current.shape[:2] != plate.shape[:2] or alpha.shape[:2] != plate.shape[:2]:
+        return None
+    ring = alpha < 13
+    if int(ring.sum()) < 20:
+        return None
+    cur = current[..., :3]
+    p = plate[ring].astype(np.float32)
+    c = cur[ring].astype(np.float32)
+    if float(np.abs(c - p).mean()) < 2.5:
+        return None
+    mp, mc = p.mean(axis=0), c.mean(axis=0)
+    gain = np.clip((c.std(axis=0) + 1.0) / (p.std(axis=0) + 1.0), 0.6, 1.6)
+    fill = np.clip(plate.astype(np.float32) * gain + (mc - gain * mp), 0, 255)
+    a = (alpha.astype(np.float32) / 255.0)[..., None]
+    return (cur.astype(np.float32) * (1 - a) + fill * a).astype(np.uint8)
 
 
 def busy(plate: np.ndarray) -> float:

@@ -709,6 +709,9 @@ class MainWindow(QMainWindow):
             pass
         if self.tracker is not None and not res.paused:
             self.tracker.set_targets([(it.key, it.rect) for it in res.items if it.translation])
+            self.tracker.set_plates([(it.key, it.style.plate, it.style.plate_alpha, it.style.plate_rect)
+                                     for it in res.items if it.translation and it.style is not None
+                                     and it.style.plate is not None and it.style.plate_alpha is not None])
         if res.paused:
             self._set_status(res.status)
             return
@@ -839,9 +842,12 @@ class MainWindow(QMainWindow):
 
     def _start_tracker(self, source, method: str) -> None:
         """Seguimiento rápido del texto que se mueve (solo tiene sentido en el modo «Encima del texto»)."""
-        if not (self.cfg.overlay.track_motion and self.cfg.overlay.mode == "inplace"):
+        o = self.cfg.overlay
+        natural = o.match_game_style and o.natural_background
+        if not (o.mode == "inplace" and (o.track_motion or natural)):
             return
         self.tracker = TrackerWorker(lambda: Grabber(source, method, None, wgc_interval_ms=16), fps=30)
+        self.tracker.track_moves = o.track_motion
         if self.cfg.translation.pause_when_unfocused and source.kind == "window":
             hwnd = source.hwnd
             self.tracker.active_provider = lambda: win32.is_game_foreground(hwnd)
@@ -851,6 +857,8 @@ class MainWindow(QMainWindow):
         self.tracker.moved.connect(lambda moves: self.overlay.apply_moves(moves) if self.overlay else None)
         self.tracker.gone.connect(lambda keys: self.overlay.apply_gone(keys) if self.overlay else None)
         self.tracker.seen.connect(lambda keys: self.overlay.apply_seen(keys) if self.overlay else None)
+        self.tracker.plates.connect(lambda p: self.overlay.apply_plates(p)
+                                    if isinstance(self.overlay, InplaceOverlay) else None)
         self.tracker.start()
 
     def set_warning(self, key: str, text: str) -> None:

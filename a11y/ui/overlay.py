@@ -120,6 +120,7 @@ class OverlayBase(QWidget):
         self._match = None
         self._plate = None
         self._plate_cache: dict[int, tuple] = {}
+        self._live_plates: dict[str, tuple] = {}   # clave -> (fondo animado del momento, cuándo llegó)
         self._last_tick = time.monotonic()
 
     # ------------------------------------------------------------ native
@@ -329,6 +330,18 @@ class OverlayBase(QWidget):
             e = self.entries.get(k)
             if e is not None:
                 e.tracker_seen = e.last_seen = now
+
+    def apply_plates(self, plates: dict) -> None:
+        """El rastreador manda el fondo limpio del fotograma actual de los botones que se animan."""
+        now = time.monotonic()
+        for k, live in plates.items():
+            if live is None:
+                self._live_plates.pop(k, None)
+            else:
+                self._live_plates[k] = (live, now)
+        for k in [k for k in self._live_plates if k not in self.entries]:
+            del self._live_plates[k]
+        self.update()
 
     def apply_gone(self, keys: list) -> None:
         """El rastreador vio que estos textos ya no están: su traducción se va al momento."""
@@ -704,15 +717,19 @@ class InplaceOverlay(OverlayBase):
         dx, dy = item.rect[0] - ax, item.rect[1] - ay
         if abs(dx) > 4 or abs(dy) > 4:
             return None  # el texto se ha movido: ese trozo de fondo ya no es el de debajo
-        img = self._plate_cache.get(id(st.plate))
-        if img is None or img[0] is not st.plate:
-            arr = st.plate
+        source = st.plate
+        live = self._live_plates.get(item.key)
+        if live is not None and time.monotonic() - live[1] < 0.3 and live[0].shape == st.plate.shape:
+            source = live[0]  # el fondo se está animando: el de este fotograma
+        img = self._plate_cache.get(id(source))
+        if img is None or img[0] is not source:
+            arr = source
             h, w = arr.shape[:2]
             qimg = QImage(arr.data, w, h, int(arr.strides[0]), QImage.Format_BGR888)
             if len(self._plate_cache) > 64:
                 self._plate_cache.clear()
             img = (arr, qimg)  # se guarda el array: QImage no copia los datos
-            self._plate_cache[id(st.plate)] = img
+            self._plate_cache[id(source)] = img
         px, py, pw, ph = st.plate_rect
         return img[1], self._to_local((px + dx, py + dy, pw, ph)), float(getattr(st, "plate_busy", 0.0))
 
