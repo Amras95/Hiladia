@@ -239,6 +239,13 @@ los rótulos en otro idioma (japonés en un juego que se traduce del inglés) o 
 idioma del juego se dejan como están. Para traducirlos también: *Ajustes → Traducción → Traducir también carteles,
 fondos e imágenes del escenario*.
 
+### Avisos de Steam, Discord, Xbox…
+
+Los avisos de Steam («Fulano está jugando…», «¡Logro desbloqueado!», «Pulsa Mayús+Tab…») y de otros programas
+(Discord, Xbox Game Bar, NVIDIA, EA, Ubisoft…) se dibujan dentro de la imagen del juego. La app los reconoce (frase
+típica, corta, en una esquina) y los ignora: no se traducen, su recuadro se tapa mientras dura y no cuenta como un
+cambio de pantalla. Si el aviso tapa parte de una frase del juego, se sigue usando la frase entera que había.
+
 ### Mucho texto en pantalla
 
 - **Texto pequeño (MMO, menús densos):** si hay mucho texto pequeño, durante un rato se lee a resolución completa.

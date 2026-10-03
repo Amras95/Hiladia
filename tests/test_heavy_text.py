@@ -84,3 +84,83 @@ def test_scenery_signs_are_not_translated_unless_asked():
     assert not p._is_scenery("Okabe", par("Okabe"), (200, 760, 150, 40), None)          # nombre encima del diálogo
     assert not p._is_scenery("I can't hear anything from the phone.", par("x", lines=2), sign, None)  # diálogo
     assert not p._is_scenery("Kurisu", par("Kurisu"), (1500, 1020, 80, 30), (1460, 1020, 30, 30))  # botón con tecla
+
+
+def test_steam_notifications_are_ignored_and_masked():
+    import numpy as np
+
+    from a11y.capture import Frame
+    from a11y.config import TranslationConfig
+    from a11y.layers.notifications import is_notification
+    from a11y.layers.translation import TranslationPipeline
+    from a11y.ocr import OcrLine
+    from a11y.ocr.base import OcrEngine
+    from a11y.translate import TranslationService, Translator
+
+    fr = (0, 0, 1920, 1080)
+    assert is_notification("Kozama is now playing", (1600, 960, 250, 30), fr)
+    assert is_notification("¡Logro desbloqueado!", (1600, 960, 250, 30), fr)
+    assert not is_notification("Kozama is now playing", (800, 500, 250, 30), fr)     # en medio: es del juego
+    assert not is_notification("He is online now?", (1600, 960, 250, 30), fr)
+
+    seen_images = []
+
+    class Ocr(OcrEngine):
+        def recognize(self, img):
+            seen_images.append(img.copy())
+            return [OcrLine("Well... we lost. Von Karma did a real number on us.", 200, 600, 900, 40, 0.95),
+                    OcrLine("Kozama", 1150, 620, 120, 24, 0.9),
+                    OcrLine("is now playing", 1150, 650, 160, 24, 0.9),
+                    OcrLine("FINAL FANTASY XIV Online", 1150, 680, 200, 24, 0.9)]
+
+    class Grab:
+        i = 0
+
+        def grab(self):
+            self.i += 1
+            return Frame(np.random.default_rng(self.i).integers(0, 255, (720, 1280, 3), dtype=np.uint8), 0, 0,
+                         (0, 0, 1280, 720))
+
+        def close(self):
+            pass
+
+    sent = []
+
+    class Tr(Translator):
+        name = "t"
+
+        def translate_many(self, texts, s, t):
+            sent.extend(texts)
+            return ["ES " + x for x in texts]
+
+    p = TranslationPipeline(Grab(), Ocr(), TranslationService(Tr(), None, "en", "es"),
+                            TranslationConfig(stability_passes=1, ignore_dimmed=False, source_lang="en",
+                                              max_ocr_side=4000))
+    res = p.step()
+    assert [it.key for it in res.items] == ["Well... we lost. Von Karma did a real number on us."]
+    assert sent == ["Well... we lost. Von Karma did a real number on us."]
+    p.step()
+    assert int(seen_images[-1][650:660, 1160:1300].max()) == 0     # la zona del aviso ya ni se lee
+
+
+def test_dialogue_partly_covered_by_a_notification_keeps_its_full_reading():
+    from a11y.config import TranslationConfig
+    from a11y.capture import Frame
+    from a11y.layers.translation import TranslatedItem, TranslationPipeline
+    from a11y.translate import TranslationService, Translator
+    import numpy as np
+
+    class Tr(Translator):
+        name = "t"
+
+        def translate_many(self, texts, s, t):
+            return texts
+
+    p = TranslationPipeline(None, None, TranslationService(Tr(), None, "en", "es"), TranslationConfig())
+    full = "Well... we lost. Von Karma did a real number on us."
+    p._last_items = [TranslatedItem(full, full, "Bueno... perdimos.", (200, 900, 1500, 40))]
+    frame = Frame(np.zeros((1080, 1920, 3), np.uint8), 0, 0, (0, 0, 1920, 1080))
+    det = [("Kozama is now playing", (1600, 960, 250, 30), None),
+           ("Well... we lost. Von Karma did a real", (200, 900, 1300, 40), None)]
+    out = p._drop_notifications(det, frame)
+    assert [d[0] for d in out] == [full]

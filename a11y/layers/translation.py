@@ -802,6 +802,9 @@ class TranslationPipeline:
         self._offline_at = 0.0
         self._last_change_t = 0.0
         self._dialog_boxes: list[tuple] = []        # dónde han salido frases de diálogo (el cuadro de diálogo)
+        from .notifications import ToastRegions
+
+        self._toasts = ToastRegions()             # avisos de Steam & co. (zonas que se ignoran un rato)
         self._live_at: dict[str, float] = {}     # principio de frase -> cuándo se tradujo en directo
         self._dense_until = 0.0                   # hasta cuándo se lee a resolución completa (mucho texto pequeño)
         self._style_memo: dict[str, tuple] = {}   # clave -> (firma, letra, fondo, alto) de la primera lectura
@@ -889,6 +892,53 @@ class TranslationPipeline:
             if by - 3.0 * h <= y <= by + bh:
                 return True
         return False
+
+    def _drop_notifications(self, detected: list, frame: Frame) -> list:
+        """Avisos de Steam, Discord, Xbox… que salen dentro de la imagen del juego: no son del juego. Se quitan
+        (con todo su recuadro: avatar, nombre del amigo, juego) y esa zona se tapa unos segundos."""
+        from .notifications import HOLD, is_notification, toast_box
+
+        now = time.monotonic()
+        fr = (frame.left, frame.top, frame.image.shape[1], frame.image.shape[0])
+        found = False
+        for text, rect, _st in detected:
+            if is_notification(text, rect, fr):
+                self._toasts.add(toast_box(rect, fr), now + HOLD)
+                found = True
+        if found:
+            log.info("Aviso de Steam/Discord/… en pantalla: se ignora")
+        if not self._toasts.zones:
+            return detected
+        zones = self._toasts.active(now)
+        out = []
+        for d in detected:
+            if self._toasts.covers(d[1], now):
+                continue
+            touched = any(_rect_overlap(z, d[1]) > 0 for z in zones)
+            if touched:
+                # el aviso tapa parte de este texto (una frase del cuadro de diálogo): se lee cortada, pero es la
+                # misma de antes; se sigue usando la lectura entera (si no, se "traduciría" otra frase)
+                k = normalize(d[0])
+                prev = next((it for it in self._last_items if _rect_overlap(it.rect, d[1]) > 0.5
+                             and (it.key.startswith(k[: max(8, int(len(k) * 0.6))])
+                                  or SequenceMatcher(None, it.key, k).ratio() >= 0.6)), None)
+                if prev is not None:
+                    d = (prev.key, prev.rect, prev.style)
+            out.append(d)
+        return out
+
+    def _mask_toasts(self, frame: Frame) -> None:
+        zones = self._toasts.active(time.monotonic())
+        if not zones:
+            return
+        if not frame.image.flags.writeable:
+            frame.image = frame.image.copy()
+        H, W = frame.image.shape[:2]
+        for x, y, w, h in zones:
+            x0, y0 = max(0, x - frame.left), max(0, y - frame.top)
+            x1, y1 = min(W, x + w - frame.left), min(H, y + h - frame.top)
+            if x1 > x0 and y1 > y0:
+                frame.image[y0:y1, x0:x1] = 0
 
     def _drop_own_output(self, detected: list) -> list:
         """La captura está viendo nuestras propias traducciones (pasa con algunos juegos y modos de pantalla
@@ -1177,6 +1227,7 @@ class TranslationPipeline:
             self._last_small = None
             return StepResult(status="La fuente no está disponible (¿ventana minimizada o cerrada?)")
         self._apply_mask(frame)
+        self._mask_toasts(frame)   # avisos de Steam & co. ya vistos: ni se leen ni cuentan como cambio
         upgraded = self.service.pop_upgrades()  # traducciones mejores llegadas en segundo plano
         if upgraded and self.community is not None:
             self.community.note(upgraded)  # la buena también se comparte (sustituye a la rápida)
@@ -1232,7 +1283,7 @@ class TranslationPipeline:
             detected = self._ocr(frame)
             self._mark_read()
             result.ocr_ms = (time.perf_counter() - t0) * 1000
-            detected = self._drop_own_output(detected)
+            detected = self._drop_notifications(self._drop_own_output(detected), frame)
             keys = {normalize(d[0]) for d in detected}
             self._seen = {k: self._seen.get(k, 0) + 1 for k in keys}
             if settled:
