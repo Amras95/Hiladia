@@ -250,7 +250,7 @@ class NoTranslator(Translator):
     """Solo OCR: muestra el texto detectado tal cual (útil para comprobar la zona o leer texto pequeño)."""
 
     name = "none"
-    label = "Sin traducir (solo ampliar texto)"
+    label = "Sin traducir (solo leer en voz alta o ampliar el texto)"
     online = False
 
     def translate_many(self, texts: list[str], src: str, tgt: str) -> list[str]:

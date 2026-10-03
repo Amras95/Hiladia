@@ -34,6 +34,15 @@ pip install -r requirements.txt -r requirements-optional.txt
 python -m a11y
 ```
 
+### Instalador para probarla en otros PC
+
+`build_installer.bat` crea `dist\AriadnaGuide-Setup-<versión>.exe`: un instalador normal (asistente en español,
+accesos directos en el menú Inicio y en el escritorio, desinstalable desde *Configuración → Aplicaciones*). No
+necesita Python ni permisos de administrador; se instala en `%LOCALAPPDATA%\Programs\Ariadna Guide`. La primera vez
+instala NSIS (el programa que fabrica el instalador) con winget.
+
+Como el instalador no está firmado, Windows SmartScreen puede avisar: *Más información → Ejecutar de todas formas*.
+
 ## Uso
 
 1. **Elegir pantalla o ventana…**: abre un selector con miniaturas, como el de *Compartir pantalla* de Discord.
@@ -189,8 +198,12 @@ la traducción necesita letras que casi nunca salen en el original (á, ñ, ¿�
 
 ### Leer en voz alta (opcional)
 
-*Ajustes → Lectura en voz alta* (o **Ctrl+Alt+V**) lee los **diálogos** traducidos con las voces de Windows; los
-menús y botones no se leen.
+En la ventana principal, **«Leer en voz alta»** (o **Ctrl+Alt+V**) lee los **diálogos** con las voces de Windows;
+los menús y botones no se leen. Se puede leer:
+
+- **la traducción**, o
+- **el texto del juego tal cual, sin traducir** (accesibilidad: para quien no puede leer bien la pantalla). Se lee
+  con voces del idioma del juego. Para solo leer, sin traducir nada, elige además el traductor «Sin traducir».
 
 - Cada frase se lee una vez, cuando su traducción ya no cambia; si pasas a la siguiente, se corta la anterior.
 - **Voz según quién habla**: el nombre del personaje (la placa encima del cuadro de diálogo) dice si es chica o

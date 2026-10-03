@@ -44,11 +44,14 @@ class Narrator:
     """Decide qué leer y con qué voz; la síntesis y el audio van en su propio hilo."""
 
     def __init__(self, cfg, book: SpeakerBook, game: str, lang: str, wikis: list[str] | None = None,
-                 engine: TtsEngine | None = None, player: Player | None = None):
+                 engine: TtsEngine | None = None, player: Player | None = None, source_lang: str = "en",
+                 translating: bool = True):
         self.cfg = cfg                  # VoiceConfig
         self.book = book
         self.game = game
-        self.lang = lang
+        self.target_lang = lang
+        self.source_lang = "en" if source_lang in ("", "auto") else source_lang
+        self.translating = translating  # False con el traductor «Sin traducir»
         self.wikis = wikis or []
         self.engine = engine if engine is not None else create_engine()
         self.player = player or Player()
@@ -61,6 +64,15 @@ class Narrator:
         self._thread = threading.Thread(target=self._loop, name="narrator", daemon=True)
         self._thread.start()
         self.error = ""
+
+    @property
+    def reads_original(self) -> bool:
+        return getattr(self.cfg, "read", "translation") == "original" or not self.translating
+
+    @property
+    def lang(self) -> str:
+        """Idioma de lo que se lee: el del juego si se lee el texto original, si no el de la traducción."""
+        return self.source_lang if self.reads_original else self.target_lang
 
     # --------------------------------------------------------------- voces
     def voices(self) -> list[Voice]:
@@ -76,10 +88,11 @@ class Narrator:
     def voice_for(self, gender: str) -> Voice | None:
         voices = self.voices()
         wanted = {"f": self.cfg.female, "m": self.cfg.male, "n": self.cfg.neutral}.get(gender, "")
+        base = self.lang.split("-")[0].lower()
         if wanted:
             v = next((v for v in voices if v.id == wanted or v.name == wanted), None)
-            if v is not None:
-                return v
+            if v is not None and v.lang.lower().split("-")[0] == base:
+                return v  # la elegida, si habla el idioma que toca leer (si no, leería con acento)
         defaults = pick_defaults(voices, self.lang)
         return defaults.get(gender) or defaults.get("n") or (voices_for(voices, self.lang) or voices or [None])[0]
 
@@ -92,12 +105,14 @@ class Narrator:
         now = time.monotonic()
         need = STABLE_IMPROVING if getattr(result, "improving", 0) else STABLE
         seen = set()
+        original = self.reads_original
         for it in result.items:
             if it.role != "dialogue" or not it.translation or it.live or it.stuck:
-                continue
+                continue  # (la traducción también marca que el texto ya terminó de escribirse)
+            text = it.original if original else it.translation
             did = it.dialog_id or it.key
             seen.add(did)
-            if self._spoken.get(did) == it.translation:
+            if self._spoken.get(did) == text:
                 continue
             g = choose_gender(self.book.gender(self.game, it.speaker), it.talking,
                               self.cfg.by_character, self.cfg.neutral_if_still)
@@ -105,13 +120,14 @@ class Narrator:
                 self.book.seen(self.game, it.speaker)
                 self.book.lookup_async(self.game, it.speaker, self.wikis)
             line = self._pending.get(did)
-            if line is None or line.text != it.translation:
-                self._pending[did] = Line(did, it.translation, g, now)
+            if line is None or line.text != text:
+                self._pending[did] = Line(did, text, g, now)
                 continue
             line.gender = g
-            if now - line.since >= need and did not in self._spoken:
-                self._spoken[did] = it.translation
-                self.say(it.translation, g)
+            wait = STABLE if original else need  # el original no espera a ninguna traducción
+            if now - line.since >= wait and did not in self._spoken:
+                self._spoken[did] = text
+                self.say(text, g)
         for did in [d for d in self._pending if d not in seen]:
             del self._pending[did]
         if len(self._spoken) > 300:

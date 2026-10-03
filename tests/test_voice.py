@@ -190,3 +190,32 @@ def test_stop_does_not_wait_for_stuck_threads():
     assert w.worker is None and t in w._retiring
     t.wait(3000)
     app.processEvents()
+
+
+def test_narrator_reads_original_text_with_game_language_voices(monkeypatch):
+    import a11y.voice.narrator as nar
+
+    clock = [100.0]
+    monkeypatch.setattr(nar.time, "monotonic", lambda: clock[0])
+    eng, player = FakeEngine(), FakePlayer()
+    cfg = VoiceConfig(enabled=True, read="original", female="H")   # Helena es española: no vale para inglés
+    n = Narrator(cfg, SpeakerBook(None), "G", "es-ES", engine=eng, player=player, source_lang="en")
+    try:
+        line = _dlg("Combined with his confession...", "Combinado con su confesión...", "Kay", None)
+        n.book.set("G", "Kay", "f", "manual")
+        n.feed(StepResult(items=[line]))
+        clock[0] += 0.8
+        n.feed(StepResult(items=[line], improving=3))   # no espera a la traducción buena
+        _wait(lambda: eng.said)
+        assert eng.said == [("Combined with his confession...", "Zira")]  # el texto del juego, voz inglesa
+    finally:
+        n.close()
+
+
+def test_without_translator_reads_the_game_text():
+    n = Narrator(VoiceConfig(enabled=True), SpeakerBook(None), "G", "es-ES", engine=FakeEngine(),
+                 player=FakePlayer(), source_lang="auto", translating=False)
+    try:
+        assert n.reads_original and n.lang == "en"
+    finally:
+        n.close()

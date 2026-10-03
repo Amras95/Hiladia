@@ -91,6 +91,7 @@ class FanConfig:
 @dataclass
 class VoiceConfig:
     enabled: bool = False            # leer en voz alta los diálogos traducidos (los menús no)
+    read: str = "translation"        # "translation" (la traducción) | "original" (el texto del juego, sin traducir)
     female: str = ""                 # id de la voz femenina ("" = la primera del idioma)
     male: str = ""
     neutral: str = ""                # narración, pensamientos o cuando no se sabe quién habla

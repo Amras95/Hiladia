@@ -442,9 +442,16 @@ class SettingsDialog(QDialog):
         info.setWordWrap(True)
         info.setProperty("role", "muted")
         f.addRow(info)
-        self.voice_on = QCheckBox("Leer en voz alta los diálogos traducidos")
+        self.voice_on = QCheckBox("Leer en voz alta los diálogos")
         self.voice_on.setChecked(v.enabled)
         f.addRow(self.voice_on)
+        self.voice_read = QComboBox()
+        self.voice_read.addItem("La traducción", "translation")
+        self.voice_read.addItem("El texto del juego tal cual, sin traducir (accesibilidad)", "original")
+        self.voice_read.setCurrentIndex(max(0, self.voice_read.findData(getattr(v, "read", "translation"))))
+        self.voice_read.setToolTip("Sin traducir: lee el texto original con voces del idioma del juego. "
+                                   "Para solo leer, elige también el traductor «Sin traducir».")
+        f.addRow("Qué leer:", self.voice_read)
 
         self._tts = create_engine()
         try:
@@ -456,6 +463,9 @@ class SettingsDialog(QDialog):
             f.addRow(QLabel("No se han encontrado voces. Instálalas en Windows: Configuración → Hora e idioma → "
                             "Voz → Agregar voces (español)."))
         lang = self.cfg.translation.target_lang
+        src = self.cfg.translation.source_lang if self.cfg.translation.source_lang != "auto" else "en"
+        if getattr(v, "read", "translation") == "original" or self.cfg.translation.translator == "none":
+            lang = src  # se lee el texto del juego: voces de su idioma primero
         mine = voices_for(voices, lang)
         ordered = mine + [x for x in voices if x not in mine]
         defaults = pick_defaults(voices, lang)
@@ -612,6 +622,7 @@ class SettingsDialog(QDialog):
                 setattr(self.cfg.hotkeys, key, seq)
         v = self.cfg.voice
         v.enabled = self.voice_on.isChecked()
+        v.read = self.voice_read.currentData() or "translation"
         v.female, v.male, v.neutral = (self.voice_combos[k].currentData() or "" for k in ("f", "m", "n"))
         v.rate = self.voice_rate.value()
         v.by_character = self.voice_by_char.isChecked()

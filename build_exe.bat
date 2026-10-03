@@ -47,12 +47,13 @@ powershell -NoProfile -Command ^
 
 echo.
 echo Listo: dist\AriadnaGuide\AriadnaGuide.exe  (y el acceso directo "Ariadna Guide" en esta carpeta)
-echo Para llevarlo a otro PC copia la carpeta dist\AriadnaGuide entera.
-pause
+echo Para llevarlo a otro PC copia la carpeta dist\AriadnaGuide entera
+echo o crea un instalador con build_installer.bat.
+if /i not "%~1"=="nopause" pause
 exit /b 0
 
 :error
 echo.
 echo Fallo la generacion del ejecutable. Revisa los mensajes de arriba.
-pause
+if /i not "%~1"=="nopause" pause
 exit /b 1

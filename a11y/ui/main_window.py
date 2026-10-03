@@ -223,6 +223,20 @@ class MainWindow(QMainWindow):
         grid.addWidget(self.mode_combo, row, 1, 1, 2)
         row += 1
 
+        grid.addWidget(_label("Leer en voz alta:"), row, 0)
+        self.voice_combo = QComboBox()
+        self.voice_combo.addItem("No", "off")
+        self.voice_combo.addItem("Sí: los diálogos traducidos", "translation")
+        self.voice_combo.addItem("Sí: los diálogos tal cual, sin traducir", "original")
+        self.voice_combo.setToolTip("Lee los diálogos con las voces de Windows (los menús y botones no). "
+                                    "«Sin traducir» sirve para quien no puede leer bien la pantalla. "
+                                    "Voces y velocidad: Ajustes → Lectura en voz alta. Atajo: Ctrl+Alt+V.")
+        self.voice_combo.setAccessibleName("Leer en voz alta")
+        self._sync_voice_combo()
+        self.voice_combo.currentIndexChanged.connect(self._on_voice_combo)
+        grid.addWidget(self.voice_combo, row, 1, 1, 2)
+        row += 1
+
         grid.addWidget(_label("Glosario del juego:"), row, 0)
         self.game_combo = QComboBox()
         self.game_combo.setEditable(True)
@@ -676,10 +690,33 @@ class MainWindow(QMainWindow):
         if self.narrator is not None:
             self.narrator.close()
         self.narrator = Narrator(self.cfg.voice, self.speakers, self.cfg.glossary.game,
-                                 self.cfg.translation.target_lang, wikis)
+                                 self.cfg.translation.target_lang, wikis,
+                                 source_lang=self.cfg.translation.source_lang,
+                                 translating=self.cfg.translation.translator != "none")
+
+    def _sync_voice_combo(self) -> None:
+        v = self.cfg.voice
+        self.voice_combo.blockSignals(True)
+        self.voice_combo.setCurrentIndex(max(0, self.voice_combo.findData(v.read if v.enabled else "off")))
+        self.voice_combo.blockSignals(False)
+
+    def _on_voice_combo(self) -> None:
+        choice = self.voice_combo.currentData()
+        v = self.cfg.voice
+        v.enabled = choice != "off"
+        if choice != "off":
+            v.read = choice
+        self.cfg.save()
+        if self.narrator is not None:
+            self.narrator.cfg = v
+            self.narrator._spoken.clear()
+            if not v.enabled:
+                self.narrator.stop()
+                self.set_warning("voice", "")
 
     def toggle_voice(self) -> None:
         self.cfg.voice.enabled = not self.cfg.voice.enabled
+        self._sync_voice_combo()
         self.cfg.save()
         if not self.cfg.voice.enabled and self.narrator is not None:
             self.narrator.stop()
@@ -1048,6 +1085,7 @@ class MainWindow(QMainWindow):
         self.apply_theme()
         if self.overlay:
             self.overlay.apply_style(self.cfg.overlay)
+        self._sync_voice_combo()
         if self.narrator is not None:
             self.narrator.cfg = self.cfg.voice
             self.narrator._voices = None  # por si se han instalado voces nuevas
