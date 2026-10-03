@@ -374,3 +374,24 @@ def test_our_own_translation_seen_by_the_capture_is_not_translated_again():
     assert sent == ["Could not load the save data of the demo version."]          # una sola vez
     for res in results:
         assert [it.key for it in res.items] == ["Could not load the save data of the demo version."]
+
+
+def test_lines_are_recorded_even_if_they_vanished_before_being_translated(tmp_path):
+    mem = CutsceneMemory(tmp_path, "slow")
+    watch = Watch()
+    fr = (0, 0, W, H)
+
+    def raw(key, started):   # frase leída por el OCR pero aún sin traducir (desapareció antes)
+        st = TextStyle((20, 20, 24), (235, 235, 235), 34)
+        return TranslatedItem(key, key, None, (56, 426, 560, 44), st, role="dialogue", started=started)
+
+    for frac in (0.3, 0.6, 1.0):   # se va escribiendo
+        k = LINES["A"][: int(len(LINES["A"]) * frac)]
+        mem.observe([raw(k, 1.0)], small(scene(LINES["A"], frac)), fr, 1.0 + frac, watch)
+    mem.observe([raw(LINES["B"], 3.0)], small(scene(LINES["B"])), fr, 3.5, watch)   # sola, sin pulsar
+    assert mem.auto_running()                       # cinemática en marcha: no se traduce cada trozo
+    mem.tick(3.6)
+    assert mem.runs == []                            # aún puede seguir
+    mem.tick(3.5 + 9.0)                              # nada nuevo en un rato: la cinemática ha terminado
+    assert [[mem.shots[s].key for s in r] for r in mem.runs] == [[LINES["A"], LINES["B"]]]
+    assert mem.jobs and mem.jobs[0]["run"] == mem.runs[0]   # y se repasará (y traducirá) con calma

@@ -265,7 +265,9 @@ class OverlayBase(QWidget):
                     e.missed += 1
                     # Si el rastreador lo seguía y ya no lo ve, basta una lectura; si no hay rastreador,
                     # se espera a una segunda (el OCR a veces se salta un texto que sigue ahí)
-                    if e.missed >= (1 if e.tracker_seen else 2):
+                    # (las frases de una cinemática ya vista se quitan a la primera: se sabe exactamente cuándo
+                    # deja de verse la del juego)
+                    if e.missed >= (1 if (e.tracker_seen or getattr(e.item, "instant", False)) else 2):
                         self._fade_out(k, now)
         self._start_anim()
         self.update()

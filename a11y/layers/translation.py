@@ -206,6 +206,7 @@ class StepResult:
 
 
 # Números sueltos ("3 keys") cambian el sentido; un dígito dentro de una palabra ("Ga1lery") es ruido del OCR
+LIVE_EVERY = 1.2   # s: como mucho una traducción provisional así de a menudo por frase que se escribe
 _NUMBERS = re.compile(r"(?<![^\W\d_])\d+(?![^\W\d_])")
 
 
@@ -801,6 +802,7 @@ class TranslationPipeline:
         self._offline_at = 0.0
         self._last_change_t = 0.0
         self._dialog_boxes: list[tuple] = []        # dónde han salido frases de diálogo (el cuadro de diálogo)
+        self._live_at: dict[str, float] = {}     # principio de frase -> cuándo se tradujo en directo
         self._dense_until = 0.0                   # hasta cuándo se lee a resolución completa (mucho texto pequeño)
         self._style_memo: dict[str, tuple] = {}   # clave -> (firma, letra, fondo, alto) de la primera lectura
         self._overlay_in_capture = 0.0            # cuándo se vio por última vez nuestra traducción en la captura
@@ -953,6 +955,18 @@ class TranslationPipeline:
         """Texto que aún se está escribiendo (o que acaba de aparecer): traducción provisional al momento
         con el motor local, sin esperar a que se estabilice. La definitiva llega cuando deja de cambiar."""
         pending = [k for k in dict.fromkeys(keys) if k not in self._translations and k not in self._live]
+        # Una frase que se está escribiendo despacio no se traduce en cada lectura (cada letra nueva sería otra
+        # traducción): como mucho una vez cada LIVE_EVERY s; mientras, sigue la provisional de antes.
+        stems: dict[str, str] = {}
+        for k in pending:
+            st = k[:12]
+            if now - self._live_at.get(st, -99.0) >= LIVE_EVERY and len(k) >= len(stems.get(st, "")):
+                stems[st] = k
+        pending = list(stems.values())
+        for st in stems:
+            self._live_at[st] = now
+        if len(self._live_at) > 300:
+            self._live_at = {k: t for k, t in self._live_at.items() if now - t < 10}
         if pending and now >= self._retry_after:
             try:
                 self._live.update(self.service.translate_live(pending))
@@ -1189,6 +1203,7 @@ class TranslationPipeline:
             cine_small = self._cine_gray(frame)
             now0 = time.monotonic()
             self.cutscenes.note_frame(cine_small, now0)
+            self.cutscenes.tick(now0)
             if changed:   # se guarda la imagen por si luego resulta ser una cinemática que hay que repasar
                 self.cutscenes.keep_frame(frame.image, (frame.left, frame.top, frame.image.shape[1],
                                                         frame.image.shape[0]), now0)
@@ -1297,6 +1312,12 @@ class TranslationPipeline:
             result.notice = (f"{self.service.translator.label.split(' (')[0]} ha limitado las peticiones: "
                              "usando el traductor local unos minutos")
         fresh = [k for k in keys if k not in self._recalled and k not in edge]
+        if (self.cutscenes is not None and self.input_watch is not None
+                and getattr(self.input_watch, "available", False) and self.cutscenes.auto_running()):
+            # Cinemática (las frases pasan solas): no se traduce cada trozo mientras se escribe (no da tiempo y
+            # solo se vería cambiar). Se traduce la frase entera; si no llega, se repasa luego y la próxima vez
+            # sale traducida desde el principio.
+            fresh = []
         live = self._live_translations(fresh, now) if self.cfg.live_typing else {}
         items = []
         for k, (_, rect, style) in zip(keys, detected):

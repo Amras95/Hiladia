@@ -47,6 +47,7 @@ MARGIN = 12          # px (del recorte) alrededor de donde salía, por si se mue
 MAX_SHOTS = 1500     # por juego
 MAX_DUR = 15.0       # s: más que esto no es lo que tarda en escribirse una frase
 ENTRIES = 40         # cinemáticas cuyo principio se vigila siempre
+RUN_IDLE = 8.0       # s sin frases nuevas: la cinemática ha terminado
 MIN_CHARS = 12       # frases más cortas no se recuerdan (se confundirían con el principio de otras)
 
 
@@ -101,6 +102,7 @@ class CutsceneMemory:
         self.leads: dict[str, list] = {}               # cinemática -> miniaturas de los segundos de antes
         self._run_lead: list = []
         self._run_t0 = 0.0
+        self._last_line_t = 0.0
         self._backlog: deque = deque()                 # (cuándo, imagen en JPEG, rect) del último minuto y medio
         self.jobs: list[dict] = []                     # cinemáticas pendientes de repasar
         self._load()
@@ -172,11 +174,14 @@ class CutsceneMemory:
         parte de una cinemática."""
         if input_watch is None or not getattr(input_watch, "available", False):
             return  # sin saber si se pulsa algo no se distingue una cinemática de un diálogo normal
-        done = [it for it in items if getattr(it, "role", "") == "dialogue" and it.translation and not it.live
-                and not it.stuck and it.progress is None and it.translation != it.key
-                and not getattr(it, "instant", False)]
+        # No hace falta que esté traducida: en las cinemáticas la frase a veces desaparece antes de que dé tiempo.
+        # Se graba igual (su recorte y su texto) y se traduce después, con calma (repaso de la cinemática).
+        done = [it for it in items if getattr(it, "role", "") == "dialogue" and not it.stuck
+                and it.progress is None and not getattr(it, "instant", False)
+                and not (it.translation and it.translation == it.key and not it.live)]
         if not done:
             return
+        self._last_line_t = now
         it = max(done, key=lambda i: i.rect[2] * i.rect[3])   # la frase principal (la más grande)
         line = getattr(it, "dialog_id", "") or it.key
         started = float(getattr(it, "started", 0.0) or now)
@@ -198,6 +203,20 @@ class CutsceneMemory:
                 self._close_run()
         self._pending = {"line": line, "item": it, "small": small, "frame": frame_rect, "started": started,
                          "dur": 0.0, "auto": auto}
+
+    def auto_running(self) -> bool:
+        """¿Las frases están pasando solas ahora mismo (una cinemática en marcha)?"""
+        return self._pending is not None and bool(self._pending.get("auto"))
+
+    def tick(self, now: float) -> None:
+        """Cada paso: si la cinemática ya terminó (nada nuevo en un rato), se da por cerrada y se programa su
+        repaso, aunque el jugador no haya pulsado nada después."""
+        if self._run and now - self._last_line_t > RUN_IDLE:
+            p = self._pending
+            if p is not None and p["auto"]:
+                self._commit(p)
+                p["auto"] = False
+            self._close_run()
 
     def _commit(self, p: dict) -> None:
         sid = shot_id(p["item"].key)

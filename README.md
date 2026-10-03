@@ -222,7 +222,9 @@ van, y cómo era la pantalla unos segundos antes de que empezara. La próxima ve
 - Los recortes se quedan en tu PC (carpeta de datos → `cinematicas`) y nunca se suben.
 - Se puede desactivar en *Ajustes → Traducción → Recordar las cinemáticas*.
 
-Si una cinemática pasa tan deprisa que no da tiempo a traducirla entera, la app guarda (en memoria, comprimidas)
+Mientras pasa una cinemática (las frases cambian sin que pulses nada) no se traduce cada trozo de la frase según
+se va escribiendo: se espera a la frase entera. Aunque desaparezca antes de que dé tiempo a traducirla, se graba
+igual. Si una cinemática pasa tan deprisa que no da tiempo a traducirla entera, la app guarda (en memoria, comprimidas)
 las imágenes del último minuto y medio. Cuando la pantalla se queda quieta, repasa con calma esas imágenes
 (desde unos segundos antes de que empezara), lee todas sus frases y las traduce, así que la próxima vez salen
 todas al instante.
