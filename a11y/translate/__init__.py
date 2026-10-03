@@ -1,5 +1,5 @@
 from .cache import TranslationCache
-from .engines import TRANSLATORS, Translator, TranslationError, create_translator
+from .engines import TRANSLATORS, Translator, TranslationError, create_translator, missing_key
 from .service import TranslationService
 
 LANGUAGES: list[tuple[str, str]] = [
@@ -22,4 +22,4 @@ LANGUAGES: list[tuple[str, str]] = [
 ]
 
 __all__ = ["LANGUAGES", "TRANSLATORS", "TranslationCache", "TranslationError", "TranslationService",
-           "Translator", "create_translator"]
+           "Translator", "create_translator", "missing_key"]

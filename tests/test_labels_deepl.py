@@ -98,3 +98,35 @@ def test_two_line_label_fits_button():
     assert fit is not None
     px, _font, br = fit
     assert px >= 11 and br.width() <= 110 and br.height() <= 40 * 1.35
+
+
+def test_missing_key_is_reported():
+    from a11y.config import TranslationConfig
+    from a11y.translate import missing_key
+
+    assert missing_key(TranslationConfig(translator="deepl")) == "DeepL"
+    assert missing_key(TranslationConfig(translator="deepl", deepl_api_key="abc:fx")) == ""
+    assert missing_key(TranslationConfig(translator="local")) == ""
+    assert missing_key(TranslationConfig(translator="llm", llm_preset="ollama")) == ""  # en tu PC: sin clave
+    assert missing_key(TranslationConfig(translator="llm", llm_preset="groq")) != ""
+
+
+def test_upgrade_error_is_visible():
+    import time
+
+    from a11y.translate import TranslationService, Translator
+
+    class Fast(Translator):
+        name = "local"
+
+        def translate_many(self, texts, src, tgt):
+            return [f"local:{t}" for t in texts]
+
+    svc = TranslationService(DeepLTranslator(""), None, "en", "es", fast=Fast())
+    assert svc.translate(["Hello there"]) == {"Hello there": "local:Hello there"}
+    for _ in range(50):
+        if svc.upgrade_error:
+            break
+        time.sleep(0.02)
+    svc.close()
+    assert "falta la clave" in svc.upgrade_error

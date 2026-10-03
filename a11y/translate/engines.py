@@ -327,6 +327,24 @@ TRANSLATORS: dict[str, type[Translator]] = {
 TRANSLATORS = {"local": _local_cls(), "llm": _llm_cls(), "claude": _claude_cls(), **TRANSLATORS}
 
 
+def missing_key(cfg) -> str:
+    """Si el traductor elegido necesita una clave y no la tiene, devuelve su nombre ("DeepL"); si no, ""."""
+    name = getattr(cfg, "translator", "")
+    if name == "deepl" and not getattr(cfg, "deepl_api_key", "").strip():
+        return "DeepL"
+    if name == "microsoft" and not getattr(cfg, "microsoft_api_key", "").strip():
+        return "Microsoft Translator"
+    if name == "claude" and not getattr(cfg, "claude_api_key", "").strip():
+        return "Claude"
+    if name == "llm" and not getattr(cfg, "llm_api_key", "").strip():
+        from .llm import PRESETS
+
+        preset = PRESETS.get(getattr(cfg, "llm_preset", ""))
+        if preset is not None and preset.needs_key:
+            return preset.label.split(" (")[0]
+    return ""
+
+
 def create_translator(name: str, cfg=None, models_dir=None, progress=None, game: str = "") -> Translator:
     """`cfg` es la TranslationConfig (claves, hilos); `progress` recibe mensajes de descarga."""
     cls = TRANSLATORS.get(name)

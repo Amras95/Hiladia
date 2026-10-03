@@ -98,6 +98,7 @@ class StepResult:
     paused: bool = False  # el juego no está en primer plano
     capture_method: str = ""  # cómo se leyó el juego: "wgc", "screen", "printwindow"
     live_note: str = ""       # por qué no hay traducción en directo (vacío = disponible o desactivada)
+    upgrade_error: str = ""   # por qué no llega la traducción del traductor elegido (se ve la rápida)
 
 
 # Números sueltos ("3 keys") cambian el sentido; un dígito dentro de una palabra ("Ga1lery") es ruido del OCR
@@ -355,7 +356,8 @@ class TranslationPipeline:
             # El texto que sigue igual en pantalla ya es estable: se registra (glosario y editor de fans).
             self._seen = {k: max(v + 1, self.cfg.stability_passes) for k, v in self._seen.items()}
             learned = self._observe_stable([it.key for it in self._last_items])
-            return StepResult(learned=learned, live_note=self.live_note, items=list(self._last_items), source_rect=frame.source_rect, changed=False,
+            return StepResult(learned=learned, live_note=self.live_note, items=list(self._last_items),
+                              upgrade_error=self.service.upgrade_error, source_rect=frame.source_rect, changed=False,
                               requests=self.service.stats.requests, improving=self.service.pending_upgrades)
 
         result = StepResult(source_rect=frame.source_rect, changed=changed, live_note=self.live_note,
@@ -417,6 +419,7 @@ class TranslationPipeline:
             result.error = f"{self._error} (reintento en {secs} s)" if secs else self._error
 
         result.requests = self.service.stats.requests
+        result.upgrade_error = self.service.upgrade_error
         result.improving = self.service.pending_upgrades
         if self.service.using_fallback:
             result.notice = (f"{self.service.translator.label.split(' (')[0]} ha limitado las peticiones: "

@@ -23,7 +23,7 @@ from ..layers.tracker import TrackerWorker
 from ..layers.translation import PipelineWorker, StepResult, TranslationPipeline
 from ..ocr import create_ocr
 from ..platform import IS_WINDOWS, win32
-from ..translate import LANGUAGES, TRANSLATORS, TranslationCache, TranslationService, create_translator
+from ..translate import LANGUAGES, TRANSLATORS, TranslationCache, TranslationService, create_translator, missing_key
 from .common import app_icon, bgr_to_qimage, stylesheet
 from .fan_dialog import FanDialog
 from .glossary_dialog import GlossaryDialog
@@ -406,6 +406,7 @@ class MainWindow(QMainWindow):
         if self.cfg.translation.low_priority:
             win32.lower_process_priority()
         self._ensure_overlay()
+        self._check_translator_key()
         source = copy.deepcopy(self.source)
         scfg = copy.deepcopy(self.cfg.source)
         scfg.capture_method = self._plan_stream_visibility(scfg.capture_method)
@@ -482,8 +483,23 @@ class MainWindow(QMainWindow):
         self._set_running_ui(True)
         self.lookup_game()
 
+    def _translator_label(self) -> str:
+        cls = TRANSLATORS.get(self.cfg.translation.translator)
+        return cls.label.split(" (")[0] if cls is not None else self.cfg.translation.translator
+
+    def _check_translator_key(self) -> bool:
+        """Avisa (en rojo, sin esconderlo en el registro) si el traductor elegido no tiene su clave."""
+        name = missing_key(self.cfg.translation)
+        if name:
+            self.set_warning("translator", f"{name} no tiene clave API, así que NO se está usando: lo que ves es el "
+                             "traductor local (más literal con las expresiones). Pon la clave en Ajustes → "
+                             "Traducción o elige otro traductor.")
+        else:
+            self.set_warning("translator", "")
+        return not name
+
     def stop(self) -> None:
-        for key in ("capture", "live"):
+        for key in ("capture", "live", "translator"):
             self.set_warning(key, "")
         if self.tracker is not None:
             self.tracker.stop()
@@ -523,6 +539,11 @@ class MainWindow(QMainWindow):
                 f"Aprendido como término del juego: {names}. No se traducirá "
                 "(puedes cambiarlo en Glosario del juego).", 10000)
         self.set_warning("live", res.live_note)
+        if res.upgrade_error:
+            self.set_warning("translator", f"No llega la traducción de {self._translator_label()}: {res.upgrade_error}. "
+                             "Mientras, se ve la traducción local (más literal).")
+        elif self._check_translator_key():
+            pass
         if self.tracker is not None and not res.paused:
             self.tracker.set_targets([(it.key, it.rect) for it in res.items if it.translation])
         if res.paused:

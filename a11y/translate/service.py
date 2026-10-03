@@ -58,6 +58,7 @@ class TranslationService:
         self._thread: threading.Thread | None = None
         self._upgrade_blocked_until = 0.0
         self._upgrade_backoff = 0.0
+        self.upgrade_error = ""   # por qué no llega la traducción buena (vacío = todo bien)
         self.cache = cache
         self.src = src
         self.tgt = tgt
@@ -244,7 +245,9 @@ class TranslationService:
             try:
                 pairs = self._translate_with(self.translator, batch)
                 self._upgrade_backoff = 0.0
+                self.upgrade_error = ""
             except TranslationError as exc:
+                self.upgrade_error = str(exc)
                 self._upgrade_backoff = min(120.0, max(10.0, self._upgrade_backoff * 2))
                 self._upgrade_blocked_until = time.monotonic() + self._upgrade_backoff
                 log.info("Mejora en segundo plano en pausa %.0f s: %s", self._upgrade_backoff, exc)
