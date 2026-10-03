@@ -785,6 +785,8 @@ class TranslationPipeline:
         self.cutscenes = None                    # CutsceneMemory: frases de cinemáticas ya vistas
         self.input_watch = None                  # InputWatcher: ¿ha pulsado el jugador algo?
         self._cine_hits: dict = {}
+        self._cine_injected: dict[str, float] = {}
+        self._mark_memo: dict[str, tuple] = {}    # texto sin marcas -> (clave con marcas, colores)
         self._memory = None                      # LineMemory: frases de este juego vistas otras veces
         self._recalled: dict[str, tuple[str, float]] = {}  # trozo a medio escribir -> (traducción, progreso)
         self._mouths = None
@@ -1102,7 +1104,7 @@ class TranslationPipeline:
             detected = [(it.key, it.rect, it.style) for it in self._last_items]
             self._seen = {k: max(v + 1, self.cfg.stability_passes) for k, v in self._seen.items()}
 
-        keys = self._reuse_moved([normalize(d[0]) for d in detected], detected)
+        keys = self._stable_marks(self._reuse_moved([normalize(d[0]) for d in detected], detected), detected)
         cine_progress = self._cine_keys(keys, detected)
         if self.glossary is not None:
             result.learned = self._observe_stable(keys)
@@ -1238,9 +1240,16 @@ class TranslationPipeline:
         if missing:
             self._translations.update(self.service.cached(missing))
         shown = {it.key for it in self._last_items}
-        new = [h for h in hits if h.key not in shown and self._translations.get(h.key)]
+        # Una frase que ya se puso y que el OCR sustituyó por otra no se vuelve a poner enseguida: si no, la
+        # traducción saltaría entre las dos en cada lectura.
+        new = [h for h in hits if h.key not in shown and self._translations.get(h.key)
+               and now - self._cine_injected.get(h.key, -99.0) > 4.0]
         if not new:
             return None
+        for h in new:
+            self._cine_injected[h.key] = now
+        if len(self._cine_injected) > 200:
+            self._cine_injected = {k: t for k, t in self._cine_injected.items() if now - t < 10}
         items = [it for it in self._last_items if not any(_rect_overlap(it.rect, h.rect) > 0.3 for h in new)]
         for h in new:
             st = _style_from(h.style)
@@ -1265,16 +1274,46 @@ class TranslationPipeline:
             return out
         from ..fan.pack import normalize_key
 
+        now = time.monotonic()
         for n, (k, (_, rect, _st)) in enumerate(zip(keys, detected)):
             for hk, h in hits.items():
                 if _rect_overlap(rect, h.rect) <= 0.3:
                     continue
                 if k == hk:
                     out[k] = h.progress
-                elif normalize_key(hk).startswith(normalize_key(k)) and len(normalize_key(k)) >= 3:
+                    break
+                nk, nh = normalize_key(k), normalize_key(hk)
+                # lo que lee el OCR tiene que ser el principio de esa frase (con algún error de letra, como mucho)
+                if len(nk) >= 3 and SequenceMatcher(None, nk, nh[:len(nk)]).ratio() >= 0.8:
                     keys[n] = hk
                     out[hk] = h.progress if h.progress is not None else 0.97
+                else:
+                    self.cutscenes.reject(hk, now)   # es otra frase: manda el OCR
                 break
+        return out
+
+    def _stable_marks(self, keys: list[str], detected) -> list[str]:
+        """La misma frase siempre con la misma clave, aunque una lectura vea las palabras de color o la letra de la
+        tecla y la siguiente no (fondo animado, texto que parpadea…). Si no, cada lectura sería "otra" frase con
+        otra traducción, y la traducción cambiaría sin parar. Vale la versión con más información que se haya
+        visto ("{information}" mejor que "information", "[Q]" mejor que "[*]")."""
+        out = []
+        for k, (_, _r, st) in zip(keys, detected):
+            base = _MARKER.sub("[*]", plain_text(k))
+            info = k.count("{") + sum(1 for m in _MARKER.findall(k) if m != "[*]")
+            memo = self._mark_memo.get(base)
+            if memo is None or info > memo[2]:
+                if info or memo is None:
+                    self._mark_memo[base] = (k, list(st.highlights) if st is not None else [], info)
+                out.append(k)
+                continue
+            key, colors, _ = memo
+            if st is not None and colors and not st.highlights:
+                st.highlights = list(colors)
+            out.append(key)
+        if len(self._mark_memo) > 800:
+            for old in list(self._mark_memo)[:300]:
+                del self._mark_memo[old]
         return out
 
     def _reuse_moved(self, keys: list[str], detected) -> list[str]:

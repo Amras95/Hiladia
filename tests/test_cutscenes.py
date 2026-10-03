@@ -196,3 +196,48 @@ def test_plate_is_redone_when_letters_appear_outside_what_was_erased():
     assert _plate_still_valid(plate, prect, Frame(half, 0, 0, (0, 0, 400, 80)), alpha)
     full = frame(8)   # el resto de las letras ya ha salido: con el fondo de antes quedarían sin borrar
     assert not _plate_still_valid(plate, prect, Frame(full, 0, 0, (0, 0, 400, 80)), alpha)
+
+
+def _pipeline():
+    class Ocr(OcrEngine):
+        def recognize(self, img):
+            return []
+
+    class Tr(Translator):
+        name = "t"
+
+        def translate_many(self, texts, s, t):
+            return ["ES " + x for x in texts]
+
+    return TranslationPipeline(None, Ocr(), TranslationService(Tr(), None, "en", "es"), TranslationConfig())
+
+
+def test_same_sentence_keeps_one_key_even_if_colours_or_key_letter_flicker():
+    p = _pipeline()
+    st = lambda: TextStyle((0, 0, 0), (255, 255, 255), 30)  # noqa: E731
+    first = st()
+    first.highlights = [(230, 110, 30)]
+    reads = ["I recall the {information} with [Q].", "I recall the information with [*].",
+             "I recall the information with [Q].", "I recall the {information} with [*]."]
+    got = []
+    for k in reads:
+        s = first if "{" in k else st()
+        got.append(p._stable_marks([k], [(k, (0, 0, 10, 10), s)])[0])
+        if "{" not in k:
+            assert s.highlights == [(230, 110, 30)]   # sigue pintándose del mismo color
+    assert set(got) == {"I recall the {information} with [Q]."}
+
+
+def test_ocr_wins_when_it_reads_another_sentence_where_a_cutscene_line_was_expected(tmp_path):
+    from a11y.layers.cutscene import Hit
+
+    p = _pipeline()
+    p.cutscenes = CutsceneMemory(tmp_path, "g")
+    k = LINES["B"]
+    p._cine_hits = {k: Hit(k, (56, 426, 560, 44), 0.5, {})}
+    keys = ["Nobody heard"]                       # el principio de esa frase: es ella
+    assert p._cine_keys(keys, [(keys[0], (56, 426, 300, 44), None)]) == {k: 0.5} and keys == [k]
+    keys = ["Then the lights"]                    # otra frase: manda el OCR y se deja de reconocer un rato
+    assert p._cine_keys(keys, [(keys[0], (56, 426, 300, 44), None)]) == {} and keys == ["Then the lights"]
+    from a11y.layers.cutscene import shot_id
+    assert shot_id(k) in p.cutscenes._reject

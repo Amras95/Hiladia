@@ -28,9 +28,11 @@ import numpy as np
 log = logging.getLogger(__name__)
 
 SCALE = 0.5          # los recortes se guardan y se buscan a media resolución
-PREFIX = 0.3         # parte izquierda del recorte que basta para saber que la frase está empezando a salir
-MIN_PREFIX_PX = 24   # (como mínimo, en píxeles del recorte)
-MATCH = 0.86         # parecido mínimo (TM_CCOEFF_NORMED)
+PREFIX = 0.35        # parte izquierda del recorte que basta para saber que la frase está empezando a salir
+MIN_PREFIX_PX = 80   # (como mínimo, en píxeles del recorte: unas 8-10 letras; con menos, dos frases que empiezan
+                     # igual —"The…", "(I…"— se confundirían)
+MATCH = 0.86         # parecido mínimo con la frase entera (TM_CCOEFF_NORMED)
+MATCH_PREFIX = 0.92  # ... y con su principio (más estricto: es un trozo más pequeño)
 MARGIN = 12          # px (del recorte) alrededor de donde salía, por si se mueve un poco
 MAX_SHOTS = 1500     # por juego
 MAX_DUR = 15.0       # s: más que esto no es lo que tarda en escribirse una frase
@@ -82,6 +84,7 @@ class CutsceneMemory:
         # reproducción
         self._active: tuple[int, int] | None = None   # (cinemática, frase) reconocida por última vez
         self._started: dict[str, float] = {}           # id -> cuándo se reconoció su principio
+        self._reject: dict[str, float] = {}            # id -> hasta cuándo no se reconoce (el OCR dijo otra cosa)
         self._load()
 
     # ------------------------------------------------------------ disco
@@ -236,6 +239,15 @@ class CutsceneMemory:
             out += [(r, j) for j in range(min(2, len(self.runs[r])))]
         return list(dict.fromkeys(out))
 
+    def reject(self, key: str, now: float, seconds: float = 6.0) -> None:
+        """El OCR ha leído otra frase donde se creía reconocer esta: se deja de reconocer un rato (sin esto, la
+        traducción saltaría entre las dos en cada lectura)."""
+        sid = shot_id(key)
+        self._reject[sid] = now + seconds
+        self._started.pop(sid, None)
+        if self._active is not None and self.runs[self._active[0]][self._active[1]] == sid:
+            self._active = None
+
     def watch(self, small: np.ndarray, frame_rect: tuple, now: float) -> list[Hit]:
         """¿Está empezando a salir (o ya está) alguna frase de una cinemática recordada?"""
         import cv2
@@ -247,7 +259,7 @@ class CutsceneMemory:
         seen_ids = set()
         for r, i in self.candidates():
             sid = self.runs[r][i]
-            if sid in seen_ids:
+            if sid in seen_ids or self._reject.get(sid, 0.0) > now:
                 continue
             seen_ids.add(sid)
             shot = self.shots.get(sid)
@@ -275,7 +287,7 @@ class CutsceneMemory:
                 if float(pre.std()) < 8:
                     continue
                 pwin = small[y0:y1, x0:min(W, rx + pw + MARGIN)]
-                if pwin.shape[1] < pw or float(cv2.matchTemplate(pwin, pre, cv2.TM_CCOEFF_NORMED).max()) < MATCH:
+                if pwin.shape[1] < pw or float(cv2.matchTemplate(pwin, pre, cv2.TM_CCOEFF_NORMED).max()) < MATCH_PREFIX:
                     self._started.pop(sid, None)
                     continue
                 t0 = self._started.setdefault(sid, now)
