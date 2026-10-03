@@ -215,6 +215,20 @@ def _gap_after_icon(img: np.ndarray, x: float, y: float, w: float, h: float,
     return None
 
 
+def _plate_still_valid(plate: np.ndarray, prect: tuple, frame: Frame) -> bool:
+    """¿Sigue el fondo como cuando se copió? En los menús el botón cambia al seleccionarlo, se ilumina o termina
+    de aparecer con un fundido: si no se vuelve a copiar, se vería un recuadro con el fondo de antes."""
+    x, y = prect[0] - frame.left, prect[1] - frame.top
+    h, w = plate.shape[:2]
+    H, W = frame.image.shape[:2]
+    if x < 0 or y < 0 or x + w > W or y + h > H:
+        return False
+    cur = frame.image[y:y + h, x:x + w, :3]
+    # la mediana ignora las letras (son minoría); si el resto ha cambiado, el fondo ya es otro
+    diff = np.abs(cur[::2, ::2].astype(np.int16) - plate[::2, ::2].astype(np.int16)).max(axis=2)
+    return float(np.median(diff)) <= 6.0
+
+
 def changed_amount(prev: np.ndarray, cur: np.ndarray, cell: int = 16) -> float:
     """Cuánto ha cambiado la imagen, en la escala de `change_threshold` (1,5 por defecto = cambió).
 
@@ -486,6 +500,12 @@ class TranslationPipeline:
                 if it.key in upgraded:
                     it.translation = upgraded[it.key]
         changed = self._frame_changed(frame) or self._refresh_due()
+        cur = getattr(self, "_pending_small", None)
+        prev_step, self._step_small = getattr(self, "_step_small", None), cur
+        # ¿Está quieta la pantalla desde la comprobación anterior? Entonces lo que se lea ya es definitivo
+        # (no se está escribiendo ni haciendo un fundido) y se traduce sin esperar a otra lectura igual.
+        settled = (cur is not None and prev_step is not None and prev_step.shape == cur.shape
+                   and changed_amount(prev_step, cur) < self.cfg.change_threshold * 0.5)
         if self.speech:
             self._watch_mouths(frame)
         pending = [it for it in self._last_items if it.translation is None and not it.stuck]
@@ -511,6 +531,8 @@ class TranslationPipeline:
                 detected = [d for d in detected if not self._is_own_output(d[0])]
             keys = {normalize(d[0]) for d in detected}
             self._seen = {k: self._seen.get(k, 0) + 1 for k in keys}
+            if settled:
+                self._seen = {k: max(v, self.cfg.stability_passes) for k, v in self._seen.items()}
         else:
             # Imagen idéntica: el texto pendiente ya es estable, se confirma sin repetir OCR
             detected = [(it.key, it.rect, it.style) for it in self._last_items]
@@ -646,7 +668,8 @@ class TranslationPipeline:
             if it.translation is None or st is None:
                 continue
             cached = self._plates.get(it.key)
-            if cached is not None and all(abs(a - b) <= 3 for a, b in zip(cached[0], it.rect)):
+            if (cached is not None and all(abs(a - b) <= 3 for a, b in zip(cached[0], it.rect))
+                    and _plate_still_valid(cached[1], cached[2], frame)):
                 _, plate, prect, bz = cached
             else:
                 local = (it.rect[0] - frame.left, it.rect[1] - frame.top, it.rect[2], it.rect[3])
@@ -726,7 +749,7 @@ if Signal is not None:
                     hurry = (res is not None and not res.error and not res.paused
                              and any((it.translation is None and not it.stuck) or it.live or it.progress is not None
                                      for it in res.items))
-                    remaining = (150 if hurry else self.interval_ms) - elapsed
+                    remaining = (100 if hurry else self.interval_ms) - elapsed
                     while remaining > 0 and not self._stop:
                         self.msleep(int(min(50, remaining)))
                         remaining -= 50

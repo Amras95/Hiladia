@@ -28,12 +28,12 @@ _FLAGS = (Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
 
 
 KEEP_ALIVE_SECONDS = 2.5  # máximo que una traducción sigue puesta mientras el texto de debajo está cambiando
-FADE_IN = 0.14            # s: aparición suave de un parche nuevo
-FADE_OUT = 0.10           # s: desaparición (rápida: el texto del juego ya no está)
+FADE_IN = 0.08            # s: aparición suave de un parche nuevo
+FADE_OUT = 0.08           # s: desaparición (rápida: el texto del juego ya no está)
 LIVE_INTERVAL = 0.7       # s: mientras el juego escribe, la traducción provisional cambia como mucho a este ritmo
-SETTLE = 0.3              # s: espera antes de poner la traducción completa de un texto que se estaba escribiendo
-REVEAL_CPS = 70.0         # letras por segundo al "escribir" la traducción (más rápido si es larga)
-REVEAL_MAX = 0.6          # s: tiempo máximo en escribir una traducción entera
+SETTLE = 0.15             # s: espera antes de poner la traducción completa de un texto que se estaba escribiendo
+REVEAL_CPS = 90.0         # letras por segundo al "escribir" la traducción (más rápido si es larga)
+REVEAL_MAX = 0.35         # s: tiempo máximo en escribir una traducción entera
 GONE_BLOCK = 1.2          # s: tras desaparecer, no se vuelve a poner por una lectura antigua del OCR
 TRACKED_PERSIST = 0.45    # s: si el rastreador deja de verlo y el OCR tampoco lo lee, se quita
 SMOOTH = [True]           # Ajustes → «Transiciones suaves» (lista para poder cambiarlo en caliente)
@@ -252,6 +252,8 @@ class OverlayBase(QWidget):
 
     def _new_entry(self, it: TranslatedItem, now: float, heir: _Entry | None) -> _Entry:
         e = _Entry(it, now, now)
+        if getattr(it, "role", "") != "dialogue":
+            e.reveal_from = len(it.translation or "")  # menús y botones: de golpe, como en el juego
         if heir is not None:
             # misma frase que se sigue escribiendo: conserva su sitio y lo ya escrito, sin parpadeo
             e.first_seen, e.shown = heir.first_seen, list(heir.shown)

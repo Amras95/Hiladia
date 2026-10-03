@@ -61,7 +61,7 @@ class TranslationConfig:
     llm_api_key: str = ""
     claude_api_key: str = ""
     claude_model: str = "claude-haiku-4-5-20251001"
-    interval_ms: int = 700
+    interval_ms: int = 250
     min_confidence: float = 0.6
     stability_passes: int = 2        # pasadas iguales antes de traducir (evita el efecto "máquina de escribir")
     change_threshold: float = 1.5    # sensibilidad a cambios (más bajo = detecta cambios más pequeños)
@@ -158,7 +158,7 @@ class AppConfig:
     ui: UiConfig = field(default_factory=UiConfig)
     voice: VoiceConfig = field(default_factory=VoiceConfig)
     community: CommunityConfig = field(default_factory=CommunityConfig)
-    config_version: int = 5
+    config_version: int = 6
 
     # ------------------------------------------------------------------ io
     @staticmethod
@@ -183,7 +183,9 @@ class AppConfig:
                 cfg.source.capture_method = "auto"  # leer la ventana del juego, nunca el propio overlay
             if int(data.get("config_version", 1)) < 5 and cfg.translation.interval_ms > 600:
                 cfg.translation.interval_ms = 500  # con la detección por zonas, leer más a menudo sale barato
-            cfg.config_version = 5
+            if int(data.get("config_version", 1)) < 6 and cfg.translation.interval_ms in (500, 700):
+                cfg.translation.interval_ms = 250  # mirar si cambió algo es barato: el texto aparece antes
+            cfg.config_version = 6
             return cfg
         except Exception:  # config corrupta: se guarda copia y se parte de cero
             log.exception("No se pudo leer %s; se usan valores por defecto", p)

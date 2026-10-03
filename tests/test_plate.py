@@ -104,3 +104,74 @@ def test_game_title_is_not_translated():
     assert by_key["Ace"] == "Ace" and by_key["INVESTIGATIONS"] == "INVESTIGATIONS"  # se dejan tal cual
     assert by_key["Continue"] == "ES:Continue"
     assert tr.sent == ["Continue"]
+
+
+def test_plate_is_recopied_when_the_button_changes():
+    """Un botón que se resalta al seleccionarlo: el fondo copiado antes ya no vale."""
+    from a11y.capture import Frame
+    from a11y.config import TranslationConfig
+    from a11y.layers.translation import TextStyle, TranslatedItem, TranslationPipeline
+    from a11y.translate import TranslationService, Translator
+
+    class T(Translator):
+        name = "t"
+
+        def translate_many(self, t, s, g):
+            return t
+
+    p = TranslationPipeline(None, None, TranslationService(T(), None, "en", "es"), TranslationConfig())
+    st = TextStyle((50, 50, 50), (235, 235, 235), 50)
+    item = lambda: TranslatedItem("k", "k", "¡Protesto!", (135, 275, 640, 50), TextStyle(st.bg, st.fg, 50))  # noqa: E731
+    img = _scene(True)
+    a = item()
+    p._attach_plates([a], Frame(img, 100, 200, (100, 200, 800, 200)))
+    b = item()
+    p._attach_plates([b], Frame(img, 100, 200, (100, 200, 800, 200)))
+    assert b.style.plate is a.style.plate                    # mismo fondo: se reutiliza
+    lit = img.copy()
+    lit[:, :, 2] = np.clip(lit[:, :, 2].astype(int) + 90, 0, 255)   # el botón se pone rojo (seleccionado)
+    c = item()
+    p._attach_plates([c], Frame(lit, 100, 200, (100, 200, 800, 200)))
+    assert c.style.plate is not a.style.plate and c.style.plate[..., 2].mean() > a.style.plate[..., 2].mean() + 50
+
+
+def test_settled_screen_translates_on_the_first_reading():
+    from a11y.capture import Frame
+    from a11y.config import TranslationConfig
+    from a11y.layers.translation import TranslationPipeline
+    from a11y.ocr import OcrEngine, OcrLine
+    from a11y.translate import TranslationService, Translator
+
+    class T(Translator):
+        name = "t"
+
+        def translate_many(self, t, s, g):
+            return [f"ES:{x}" for x in t]
+
+    class O(OcrEngine):
+        def __init__(self):
+            self.n = 0
+
+        def recognize(self, img):
+            self.n += 1
+            return [OcrLine("Load game", 100, 100, 200, 40, 0.95)] if self.n > 1 else []
+
+    frames = [_scene(False), _scene(True), _scene(True)]
+
+    class G:
+        def grab(self):
+            img = frames.pop(0) if len(frames) > 1 else frames[0]
+            return Frame(img, 0, 0, (0, 0, 800, 200))
+
+        def close(self):
+            pass
+
+    p = TranslationPipeline(G(), O(), TranslationService(T(), None, "en", "es"),
+                            TranslationConfig(stability_passes=2, ignore_dimmed=False, refresh_ms=1))
+    p.step()                      # pantalla sin texto
+    r = p.step()                  # aparece el menú (aún cambiando): espera
+    assert r.items[0].translation is None
+    import time
+    time.sleep(0.01)
+    r = p.step()                  # la pantalla ya está quieta: se traduce en esta misma lectura
+    assert r.items[0].translation == "ES:Load game"

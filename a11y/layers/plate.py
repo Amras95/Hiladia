@@ -12,20 +12,39 @@ import numpy as np
 Rect = tuple[int, int, int, int]
 
 
-def text_mask(crop_bgr: np.ndarray, fg_rgb, bg_rgb, line_h: float) -> np.ndarray | None:
-    """Píxeles de las letras (y su borde suavizado/sombra cercana), ensanchados un poco."""
+def text_mask(crop_bgr: np.ndarray, fg_rgb, bg_rgb, line_h: float,
+              inner: tuple[int, int, int, int] | None = None) -> np.ndarray | None:
+    """Píxeles de las letras (y su borde suavizado), ensanchados un poco.
+
+    Se compara cada píxel con el fondo QUE TIENE ALREDEDOR (mediana local, más ancha que un trazo de letra),
+    no con un único color: así los degradados, brillos y texturas de botones y menús no se confunden con letras.
+    `inner`: rectángulo del texto dentro del recorte; fuera de él no se borra nada (bordes del botón, flechas…).
+    """
     import cv2
 
-    fg = np.array(fg_rgb[::-1], np.float32)
-    bg = np.array(bg_rgb[::-1], np.float32)
-    span = float(np.linalg.norm(fg - bg))
-    if span < 40:
+    k = int(max(7, round(line_h * 0.9))) | 1                      # más ancho que el trazo, impar
+    k = min(k, 2 * (min(crop_bgr.shape[:2]) // 2) - 1) if min(crop_bgr.shape[:2]) > 7 else 3
+    local = cv2.medianBlur(np.ascontiguousarray(crop_bgr[..., :3]), max(3, k)).astype(np.float32)
+    px = crop_bgr[..., :3].astype(np.float32)
+    keep = np.ones(px.shape[:2], bool)
+    if inner is not None:
+        x, y, w, h = inner
+        pad = max(2, int(line_h * 0.15))
+        keep[:] = False
+        keep[max(0, y - pad):y + h + pad, max(0, x - pad):x + w + pad] = True
+    # Las letras son lo que más se aparta de su alrededor (los degradados y brillos del botón, poco), y todas
+    # hacia el mismo lado (más claras o más oscuras que el fondo). El lado se deduce de los propios píxeles:
+    # los colores de letra y fondo detectados pueden fallar con texto atenuado o un botón resaltado.
+    dev = np.linalg.norm(px - local, axis=2)
+    strong = float(np.percentile(dev[keep], 98)) if keep.any() else 0.0
+    if strong < 12:
         return None
-    px = crop_bgr.astype(np.float32)
-    # posición de cada píxel entre el color del fondo (0) y el de las letras (1)
-    t = ((px - bg) @ (fg - bg)) / (span * span)
-    off_axis = np.linalg.norm(px - bg - t[..., None] * (fg - bg), axis=2) / span
-    mask = ((t > 0.3) & (off_axis < 0.6)).astype(np.uint8) * 255
+    lum = (px - local) @ np.array([0.114, 0.587, 0.299], np.float32)   # BGR -> luminancia
+    thr = max(12.0, 0.35 * strong)
+    big = (dev > thr) & keep
+    side = 1.0 if float(lum[big].sum()) >= 0 else -1.0
+    mask = big & (lum * side > 0)
+    mask = ((mask & keep).astype(np.uint8)) * 255
     if not mask.any():
         return None
     grow = max(2, int(round(line_h * 0.07)))  # borde suavizado y sombra pegada a la letra
@@ -48,10 +67,10 @@ def clean_plate(img_bgr: np.ndarray, rect: Rect, fg_rgb, bg_rgb, line_h: float) 
     if x1 - x0 < 8 or y1 - y0 < 6:
         return None
     crop = np.ascontiguousarray(img_bgr[y0:y1, x0:x1, :3])
-    mask = text_mask(crop, fg_rgb, bg_rgb, line_h)
+    mask = text_mask(crop, fg_rgb, bg_rgb, line_h, (x - x0, y - y0, w, h))
     if mask is None:
         return None
-    if mask.mean() > 255 * 0.6:
+    if mask.mean() > 255 * 0.75:
         return None  # casi todo "parece letra": el fondo no se puede reconstruir bien
     # A media resolución es igual de bueno (el fondo es suave) y mucho más rápido
     scale = 0.5 if line_h >= 24 else 1.0

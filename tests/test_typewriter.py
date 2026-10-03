@@ -85,8 +85,11 @@ def test_translates_while_typing_and_ends_with_the_full_sentence(monkeypatch):
     assert shown[0] == ["ES[Well...]"]
     assert all(len(s) == 1 for s in shown)
     # pero sin cambiarla a cada letra: como mucho una vez cada LIVE_INTERVAL (pasos de 0,2 s)
-    changes = [i for i in range(1, len(shown)) if shown[i] != shown[i - 1]]
-    assert all(b - a >= 3 for a, b in zip(changes, changes[1:]))
+    final = [f"ES[{FULL}]"]
+    changes = [i for i in range(1, len(shown)) if shown[i] != shown[i - 1] and shown[i] != final]
+    assert all(b - a >= 3 for a, b in zip(changes, changes[1:]))     # provisionales: con calma
+    done = next(i for i, s_ in enumerate(shown) if s_ == final)
+    assert done <= 5                                                  # la definitiva, enseguida
     assert shown[3] != shown[0]  # va avanzando con el texto
     # al final: UNA sola traducción, la de la frase completa (no se queda el trozo del principio)
     assert shown[-1] == [f"ES[{FULL}]"]

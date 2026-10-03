@@ -236,7 +236,7 @@ class SettingsDialog(QDialog):
         f.addRow(local_info)
 
         self.interval = QSpinBox()
-        self.interval.setRange(200, 5000)
+        self.interval.setRange(100, 5000)
         self.interval.setSingleStep(100)
         self.interval.setSuffix(" ms")
         self.interval.setValue(t.interval_ms)

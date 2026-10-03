@@ -27,8 +27,8 @@ def _overlay(monkeypatch, clock):
     return ov
 
 
-def _item(key, tr, rect=(100, 900, 600, 40), live=False):
-    return TranslatedItem(key, key, tr, rect, live=live)
+def _item(key, tr, rect=(100, 900, 600, 40), live=False, role="dialogue"):
+    return TranslatedItem(key, key, tr, rect, live=live, role=role)
 
 
 def test_tracker_reports_text_that_vanished():
@@ -163,3 +163,10 @@ def test_font_matcher_runs_in_background_and_reuses_similar_styles():
     assert time.perf_counter() - t0 < 5
     assert m.get("h11-fgfff-bgd") is got[0]      # estilo parecido (mismo color): al instante
     assert m.get("h11-fg000-bgl") is None         # otro color: se busca aparte
+
+
+def test_menu_labels_appear_at_once(monkeypatch):
+    clock = [100.0]
+    ov = _overlay(monkeypatch, clock)
+    ov.update_result(StepResult(items=[_item("Options", "Opciones", (100, 100, 120, 30), role="")]))
+    assert ov.entries["Options"].visible_chars(clock[0]) == len("Opciones")
