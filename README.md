@@ -139,6 +139,17 @@ manda sobre él.
 - **Formato:** está documentado en `a11y/fan/pack.py`. Se puede exportar sin el texto original (solo una huella de
   cada línea) para no publicar frases del juego.
 
+### Lee siempre el texto original
+
+Cuando eliges la **ventana** del juego, la app lee su contenido directamente con *Windows Graphics Capture*
+(*Ajustes → Captura de ventanas → Automático*). Así nunca ve sus propias traducciones y siempre detecta el texto
+que aparece debajo. Si capturas la pantalla entera y Windows no permite ocultar el overlay, la app lo avisa.
+
+### Texto que se mueve
+
+En el modo «Encima del texto», un rastreador busca cada texto unas 25 veces por segundo alrededor de su última
+posición y mueve la traducción con él, sin esperar al OCR. Se puede desactivar en *Ajustes → Apariencia*.
+
 ### Que se vea en Discord, OBS o grabaciones
 
 Activa *Ajustes → Apariencia → «Mostrar las traducciones en streams, grabaciones y capturas»*.

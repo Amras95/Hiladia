@@ -45,7 +45,8 @@ def apply_region(rect: Rect, region: list[float] | None) -> Rect:
 class Grabber:
     """Debe usarse siempre desde el mismo hilo (mss no es thread-safe)."""
 
-    def __init__(self, source: CaptureSource, method: str = "screen", region: list[float] | None = None):
+    def __init__(self, source: CaptureSource, method: str = "screen", region: list[float] | None = None,
+                 wgc_interval_ms: int = 80):
         self.source = source
         self.method = method
         self.region = region
@@ -53,6 +54,7 @@ class Grabber:
         self._printwindow_failed = False
         self._wgc = None
         self._wgc_failed = False
+        self._wgc_interval_ms = wgc_interval_ms
         self.using = method  # método que se está usando de verdad (puede caer a "screen")
 
     def close(self) -> None:
@@ -68,7 +70,7 @@ class Grabber:
         from . import wgc
 
         if self._wgc is None:
-            self._wgc = wgc.WgcWindowSource(self.source.hwnd)
+            self._wgc = wgc.WgcWindowSource(self.source.hwnd, self._wgc_interval_ms)
             try:
                 self._wgc.start()
             except Exception as exc:

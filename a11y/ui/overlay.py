@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from PySide6.QtCore import QPoint, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPen
@@ -31,6 +31,7 @@ class _Entry:
     item: TranslatedItem
     first_seen: float
     last_seen: float
+    tracked_at: float = 0.0  # última vez que el rastreador lo movió
 
 
 class OverlayBase(QWidget):
@@ -147,8 +148,24 @@ class OverlayBase(QWidget):
                     del self.entries[k]
                 self.entries[it.key] = _Entry(it, now, now)
             else:
+                if now - e.tracked_at < 1.0 and e.item.rect[2:] == it.rect[2:]:
+                    # el rastreador sabe dónde está AHORA; la lectura del OCR es de hace un momento
+                    it = replace(it, rect=e.item.rect)
                 e.item, e.last_seen = it, now
         self.update()
+
+    def apply_moves(self, moves: dict) -> None:
+        """El rastreador encontró textos desplazados: los parches se mueven con ellos."""
+        now = time.monotonic()
+        changed = False
+        for key, rect in moves.items():
+            e = self.entries.get(key)
+            if e is not None and e.item.rect != rect:
+                e.item = replace(e.item, rect=tuple(rect))
+                e.last_seen = e.tracked_at = now
+                changed = True
+        if changed:
+            self.update()
 
     def clear(self) -> None:
         self.entries.clear()

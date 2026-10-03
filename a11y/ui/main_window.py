@@ -19,6 +19,7 @@ from ..config import AppConfig, app_data_dir
 from ..fan import FanIndex, FanStore
 from ..glossary import Glossary, GlossaryView, game_id_for
 from ..layers import LAYERS
+from ..layers.tracker import TrackerWorker
 from ..layers.translation import PipelineWorker, StepResult, TranslationPipeline
 from ..ocr import create_ocr
 from ..platform import IS_WINDOWS, win32
@@ -85,6 +86,8 @@ class MainWindow(QMainWindow):
         self._lookup_thread = None
         self._lookup_tried: set[str] = set()
         self._capture_mode = "screen"
+        self._warnings: dict[str, str] = {}
+        self.tracker = None
         self._own_timer = QTimer(self, interval=500, timeout=self._refresh_own_windows)
         self._own_timer.start()
         self._fs_checks = 0
@@ -427,12 +430,23 @@ class MainWindow(QMainWindow):
                 return local
 
             fast = fallback = None
+            live_note = ""
             if (tcfg.fast_first and translator.name not in ("local", "none")
                     and TRANSLATORS["local"].available()):
                 try:
                     fast = get_local()  # al instante; la buena llega después y se queda en caché
                 except Exception as exc:
                     log.warning("Sin traducción rápida local: %s", exc)
+                    live_note = f"no se pudo preparar el traductor local ({exc})"
+            if tcfg.live_typing and translator.name != "local" and fast is None and not live_note:
+                if translator.name == "none":
+                    live_note = ""
+                elif not TRANSLATORS["local"].available():
+                    live_note = "falta el componente del traductor local (vuelve a ejecutar install.bat)"
+                elif not tcfg.fast_first:
+                    live_note = "activa «Dos velocidades» en Ajustes → Traducción"
+            if not tcfg.live_typing:
+                live_note = ""
             if translator.online and tcfg.fallback_local and TRANSLATORS["local"].available():
                 try:
                     fallback = get_local()
@@ -444,7 +458,11 @@ class MainWindow(QMainWindow):
             service = TranslationService(translator, cache, tcfg.source_lang, tcfg.target_lang, view, fallback, fast,
                                          fan=fan_index)
             progress("Traduciendo")
-            return TranslationPipeline(grabber, ocr, service, tcfg)
+            pipeline = TranslationPipeline(grabber, ocr, service, tcfg)
+            if live_note:
+                pipeline.live_note = ("Traducción en directo no disponible: " + live_note +
+                                      ". El texto se traducirá cuando termine de escribirse.")
+            return pipeline
 
         self.worker = PipelineWorker(build, tcfg.interval_ms)
         # Solo hace falta filtrar el propio texto si el OCR puede verlo (overlay visible y captura de pantalla)
@@ -455,6 +473,7 @@ class MainWindow(QMainWindow):
             game_hwnd = source.hwnd
             self.worker.active_provider = lambda: win32.is_game_foreground(game_hwnd)
         self.worker.result.connect(self._on_result)
+        self._start_tracker(source, scfg.capture_method)
         self.worker.status.connect(self._set_status)
         self.worker.failed.connect(self._on_failed)
         self.worker.finished.connect(self._on_worker_finished)
@@ -463,6 +482,12 @@ class MainWindow(QMainWindow):
         self.lookup_game()
 
     def stop(self) -> None:
+        for key in ("capture", "live"):
+            self.set_warning(key, "")
+        if self.tracker is not None:
+            self.tracker.stop()
+            self.tracker.wait(2000)
+            self.tracker = None
         w, self.worker = self.worker, None
         if w is not None:
             w.stop()
@@ -496,6 +521,9 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(
                 f"Aprendido como término del juego: {names}. No se traducirá "
                 "(puedes cambiarlo en Glosario del juego).", 10000)
+        self.set_warning("live", res.live_note)
+        if self.tracker is not None and not res.paused:
+            self.tracker.set_targets([(it.key, it.rect) for it in res.items if it.translation])
         if res.paused:
             self._set_status(res.status)
             return
@@ -548,11 +576,30 @@ class MainWindow(QMainWindow):
         self._fs_checks += 1
         if self._fs_checks % 4 == 0:  # cada 2 s
             exclusive = win32.exclusive_fullscreen_running()
-            self.warn_label.setVisible(exclusive)
-            if exclusive:
-                self.warn_label.setText(
-                    "El juego está en pantalla completa EXCLUSIVA: Windows no deja dibujar nada encima. "
-                    "En las opciones de vídeo del juego elige «Ventana sin bordes» (Borderless) o «Ventana».")
+            self.set_warning("fullscreen",
+                             "El juego está en pantalla completa EXCLUSIVA: Windows no deja dibujar nada encima. "
+                             "En las opciones de vídeo del juego elige «Ventana sin bordes» (Borderless) o «Ventana»."
+                             if exclusive else "")
+
+    def _start_tracker(self, source, method: str) -> None:
+        """Seguimiento rápido del texto que se mueve (solo tiene sentido en el modo «Encima del texto»)."""
+        if not (self.cfg.overlay.track_motion and self.cfg.overlay.mode == "inplace"):
+            return
+        self.tracker = TrackerWorker(lambda: Grabber(source, method, None, wgc_interval_ms=33), fps=25)
+        if self.cfg.translation.pause_when_unfocused and source.kind == "window":
+            hwnd = source.hwnd
+            self.tracker.active_provider = lambda: win32.is_game_foreground(hwnd)
+        self.tracker.moved.connect(lambda moves: self.overlay.apply_moves(moves) if self.overlay else None)
+        self.tracker.start()
+
+    def set_warning(self, key: str, text: str) -> None:
+        """Avisos persistentes (rojo) bajo el estado; cada uno con su clave para no pisarse."""
+        if text:
+            self._warnings[key] = text
+        else:
+            self._warnings.pop(key, None)
+        self.warn_label.setText("\n\n".join(self._warnings.values()))
+        self.warn_label.setVisible(bool(self._warnings))
 
     def _on_foreground_changed(self, _hwnd: int) -> None:
         if (self.overlay is not None and self.worker is not None and self.source is not None
@@ -639,11 +686,15 @@ class MainWindow(QMainWindow):
 
     def _plan_stream_visibility(self, method: str) -> str:
         """Decide cómo leer el juego y si el overlay puede verse en Discord/OBS sin que la app lo lea."""
+        if method in ("auto", "wgc"):
+            # Leer el CONTENIDO de la ventana del juego (WGC): el OCR ve siempre el texto original de debajo,
+            # nunca la traducción, aunque Windows no consiga ocultar el overlay de las capturas.
+            method = "wgc" if self.source.kind == "window" and wgc_available() else "screen"
         self._capture_mode = method
         visible = False
         note = ""
         if self.cfg.overlay.show_in_streams:
-            if self.source.kind == "window" and wgc_available():
+            if method == "wgc" or (self.source.kind == "window" and wgc_available()):
                 method, visible = "wgc", True  # lee solo la ventana del juego: el overlay no le estorba
                 self._capture_mode = "wgc"
             elif self.cfg.overlay.mode == "panel":
@@ -663,6 +714,11 @@ class MainWindow(QMainWindow):
     def _on_capture_excluded(self, ok: bool) -> None:
         if self.worker is not None:
             self.worker.filter_own_output = not ok and self._capture_mode != "wgc"
+        if not ok and self._capture_mode != "wgc" and self.overlay is not None and not self.overlay.capture_visible:
+            # Leyendo la pantalla y sin poder ocultar el overlay: la app vería su propia traducción
+            self.set_warning("capture", "Windows no permite ocultar las traducciones de la captura de pantalla, así "
+                             "que la app podría leerlas en vez del texto original. Elige la VENTANA del juego (no la "
+                             "pantalla entera) para que lea siempre el texto de debajo.")
         if not ok and self.overlay is not None and not self.overlay.allow_capture():
             self.statusBar().showMessage("Aviso: este Windows no permite ocultar el overlay de la captura; "
                                          "se filtrará su texto para no traducirlo dos veces.", 10000)

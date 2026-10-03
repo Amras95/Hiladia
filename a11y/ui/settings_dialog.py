@@ -219,8 +219,9 @@ class SettingsDialog(QDialog):
         f.addRow(self.low_priority)
 
         self.capture_method = QComboBox()
-        self.capture_method.addItem("Lo que se ve en pantalla (recomendado)", "screen")
-        self.capture_method.addItem("Contenido de la ventana aunque esté tapada (PrintWindow)", "printwindow")
+        self.capture_method.addItem("Automático (recomendado): lee la ventana del juego, nunca el overlay", "auto")
+        self.capture_method.addItem("Lo que se ve en pantalla", "screen")
+        self.capture_method.addItem("Contenido de la ventana con PrintWindow (juegos antiguos)", "printwindow")
         self.capture_method.setCurrentIndex(max(0, self.capture_method.findData(self.cfg.source.capture_method)))
         f.addRow("Captura de ventanas:", self.capture_method)
 
@@ -319,6 +320,9 @@ class SettingsDialog(QDialog):
         self.match_style = QCheckBox("«Encima del texto»: copiar el color y el tamaño del texto del juego")
         self.match_style.setChecked(o.match_game_style)
         f.addRow(self.match_style)
+        self.track_motion = QCheckBox("«Encima del texto»: mover la traducción si el texto se desplaza por la pantalla")
+        self.track_motion.setChecked(o.track_motion)
+        f.addRow(self.track_motion)
         self.show_streams = QCheckBox("Mostrar las traducciones en streams, grabaciones y capturas "
                                       "(Discord, OBS…)")
         self.show_streams.setToolTip("Funciona en los dos modos si eliges la VENTANA del juego: la app la lee "
@@ -408,6 +412,7 @@ class SettingsDialog(QDialog):
         o.bg_opacity = self.opacity.value() / 100.0
         o.show_original = self.show_original.isChecked()
         o.match_game_style = self.match_style.isChecked()
+        o.track_motion = self.track_motion.isChecked()
         o.show_in_streams = self.show_streams.isChecked()
         o.persist_seconds = self.persist.value()
         o.max_items = self.max_items.value()

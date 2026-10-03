@@ -95,6 +95,7 @@ class StepResult:
     improving: int = 0  # textos esperando la traducción buena (dos velocidades)
     paused: bool = False  # el juego no está en primer plano
     capture_method: str = ""  # cómo se leyó el juego: "wgc", "screen", "printwindow"
+    live_note: str = ""       # por qué no hay traducción en directo (vacío = disponible o desactivada)
 
 
 # Números sueltos ("3 keys") cambian el sentido; un dígito dentro de una palabra ("Ga1lery") es ruido del OCR
@@ -133,6 +134,7 @@ class TranslationPipeline:
         self._observed: set[str] = set()         # textos ya analizados por el glosario
         self._cooldown: dict[str, float] = {}    # textos que el traductor devolvió vacíos: no insistir
         self._live: dict[str, str] = {}          # traducciones provisionales de texto a medio escribir
+        self.live_note = ""                      # motivo si la traducción en directo no está disponible
         # Devuelve False cuando el juego no está en primer plano (se pausa y se ocultan las traducciones)
         self.active_provider: Callable[[], bool] | None = None
 
@@ -258,10 +260,10 @@ class TranslationPipeline:
             # El texto que sigue igual en pantalla ya es estable: se registra (glosario y editor de fans).
             self._seen = {k: max(v + 1, self.cfg.stability_passes) for k, v in self._seen.items()}
             learned = self._observe_stable([it.key for it in self._last_items])
-            return StepResult(learned=learned, items=list(self._last_items), source_rect=frame.source_rect, changed=False,
+            return StepResult(learned=learned, live_note=self.live_note, items=list(self._last_items), source_rect=frame.source_rect, changed=False,
                               requests=self.service.stats.requests, improving=self.service.pending_upgrades)
 
-        result = StepResult(source_rect=frame.source_rect, changed=changed,
+        result = StepResult(source_rect=frame.source_rect, changed=changed, live_note=self.live_note,
                             capture_method=getattr(self.grabber, "using", ""),
                             frame_rect=(frame.left, frame.top, frame.image.shape[1], frame.image.shape[0]))
         if changed:

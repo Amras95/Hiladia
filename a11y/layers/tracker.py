@@ -1,0 +1,150 @@
+"""Seguimiento del texto que se mueve por la pantalla, mucho más rápido que el OCR.
+
+El OCR tarda ~0,5 s; un texto que se desplaza (bocadillos que siguen a un personaje, créditos,
+indicadores flotantes) dejaría la traducción atrás. El rastreador guarda una "foto" de cada texto
+cuando se lee y, ~25 veces por segundo, la busca en una zona alrededor de su última posición
+(cv2.matchTemplate). Si la encuentra desplazada, avisa para mover el parche sin esperar al OCR.
+"""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from dataclasses import dataclass
+
+import numpy as np
+
+log = logging.getLogger(__name__)
+
+Rect = tuple[int, int, int, int]
+
+
+@dataclass
+class _Target:
+    key: str
+    rect: Rect                       # posición actual en píxeles físicos del escritorio
+    template: np.ndarray | None = None
+    lost: int = 0
+
+
+class TextTracker:
+    def __init__(self, scale: float = 0.5, threshold: float = 0.7, max_targets: int = 12):
+        self.scale = scale
+        self.threshold = threshold
+        self.max_targets = max_targets
+        self.targets: dict[str, _Target] = {}
+
+    def set_targets(self, items: list[tuple[str, Rect]]) -> None:
+        """Textos que hay que seguir (los que tienen traducción en pantalla), con la posición del OCR."""
+        wanted = dict(items[: self.max_targets])
+        for key in [k for k in self.targets if k not in wanted]:
+            del self.targets[key]
+        for key, rect in wanted.items():
+            t = self.targets.get(key)
+            if t is None:
+                self.targets[key] = _Target(key, rect)
+            elif t.lost > 3 or t.template is None:
+                # el rastreador lo perdió: manda la posición del OCR y se toma una foto nueva
+                t.rect, t.template, t.lost = rect, None, 0
+
+    def update(self, gray: np.ndarray, origin: tuple[int, int]) -> dict[str, Rect]:
+        """`gray`: imagen en grises de la fuente; `origin`: su esquina en el escritorio. Devuelve lo que se movió."""
+        import cv2
+
+        if not self.targets:
+            return {}
+        s = self.scale
+        small = cv2.resize(gray, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s != 1 else gray
+        H, W = small.shape[:2]
+        ox, oy = origin
+        moved: dict[str, Rect] = {}
+        for t in self.targets.values():
+            x, y, w, h = t.rect
+            rx, ry = int((x - ox) * s), int((y - oy) * s)
+            rw, rh = max(1, int(w * s)), max(1, int(h * s))
+            if t.template is None:
+                if rw >= 8 and rh >= 6 and 0 <= rx and 0 <= ry and rx + rw <= W and ry + rh <= H:
+                    patch = small[ry:ry + rh, rx:rx + rw]
+                    if float(patch.std()) > 8:  # hace falta algo de detalle para encontrarlo
+                        t.template = patch.copy()
+                continue
+            th, tw = t.template.shape[:2]
+            mx, my = max(int(40 * s), tw // 2), max(int(30 * s), th)
+            x0, y0 = max(0, rx - mx), max(0, ry - my)
+            x1, y1 = min(W, rx + tw + mx), min(H, ry + th + my)
+            if x1 - x0 < tw or y1 - y0 < th:
+                t.lost += 1
+                continue
+            res = cv2.matchTemplate(small[y0:y1, x0:x1], t.template, cv2.TM_CCOEFF_NORMED)
+            _, score, _, loc = cv2.minMaxLoc(res)
+            if score < self.threshold:
+                t.lost += 1
+                continue
+            t.lost = 0
+            nx, ny = int(round((x0 + loc[0]) / s)) + ox, int(round((y0 + loc[1]) / s)) + oy
+            if abs(nx - x) >= 2 or abs(ny - y) >= 2:
+                t.rect = (nx, ny, w, h)
+                moved[t.key] = t.rect
+        return moved
+
+
+try:
+    from PySide6.QtCore import QThread, Signal
+except ImportError:  # pragma: no cover
+    QThread = object  # type: ignore[assignment,misc]
+    Signal = None  # type: ignore[assignment]
+
+if Signal is not None:
+    class TrackerWorker(QThread):
+        moved = Signal(dict)  # clave -> rect
+
+        def __init__(self, make_grabber, fps: int = 25):
+            super().__init__()
+            self._make_grabber = make_grabber
+            self.fps = fps
+            self._stop = False
+            self._lock = threading.Lock()
+            self._pending: list[tuple[str, Rect]] | None = None
+            self.active_provider = None
+
+        def set_targets(self, items: list[tuple[str, Rect]]) -> None:
+            with self._lock:
+                self._pending = list(items)
+
+        def stop(self) -> None:
+            self._stop = True
+
+        def run(self) -> None:
+            import cv2
+
+            try:
+                grabber = self._make_grabber()
+            except Exception:
+                log.exception("No se pudo iniciar el rastreador")
+                return
+            tracker = TextTracker()
+            period = 1.0 / max(1, self.fps)
+            try:
+                while not self._stop:
+                    t0 = time.perf_counter()
+                    with self._lock:
+                        pending, self._pending = self._pending, None
+                    if pending is not None:
+                        tracker.set_targets(pending)
+                    active = self.active_provider is None or self.active_provider()
+                    if tracker.targets and active:
+                        try:
+                            frame = grabber.grab(use_region=False)
+                        except Exception:
+                            log.debug("Rastreador: fallo al capturar", exc_info=True)
+                            frame = None
+                        if frame is not None:
+                            gray = cv2.cvtColor(frame.image, cv2.COLOR_BGR2GRAY)
+                            moved = tracker.update(gray, (frame.left, frame.top))
+                            if moved:
+                                self.moved.emit(moved)
+                    rest = period - (time.perf_counter() - t0)
+                    if rest > 0:
+                        self.msleep(int(rest * 1000))
+            finally:
+                grabber.close()

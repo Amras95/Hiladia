@@ -36,7 +36,7 @@ class SourceConfig:
     monitor_index: int = 1           # índice de mss (1 = primera pantalla)
     window_title: str = ""
     window_process: str = ""         # p. ej. "eldenring.exe", para reencontrar la ventana
-    capture_method: str = "screen"   # "screen" (lo que se ve) | "printwindow" (aunque esté tapada)
+    capture_method: str = "auto"     # auto (ventana: WGC; pantalla: lo que se ve) | wgc | screen | printwindow
     region_preset: str = "full"      # full | bottom_third | bottom_half | top_half | custom
     region: list[float] | None = None  # [x, y, w, h] relativos (0..1) dentro de la fuente
 
@@ -100,6 +100,7 @@ class OverlayConfig:
     max_items: int = 6
     panel_geometry: list[int] | None = None  # [x, y, w, h] lógicos
     match_game_style: bool = True    # "encima del texto": copiar colores y tamaño del texto del juego
+    track_motion: bool = True        # "encima del texto": mover la traducción si el texto se desplaza
     hide_from_capture: bool = True   # (obsoleto, sustituido por show_in_streams)
     show_in_streams: bool = False    # que las traducciones se vean en Discord, OBS, grabaciones y capturas
 
@@ -130,7 +131,7 @@ class AppConfig:
     fan: FanConfig = field(default_factory=FanConfig)
     hotkeys: HotkeyConfig = field(default_factory=HotkeyConfig)
     ui: UiConfig = field(default_factory=UiConfig)
-    config_version: int = 3
+    config_version: int = 4
 
     # ------------------------------------------------------------------ io
     @staticmethod
@@ -151,7 +152,9 @@ class AppConfig:
                     cfg.translation.max_ocr_side = 1280
             if int(data.get("config_version", 1)) < 3 and not cfg.overlay.hide_from_capture:
                 cfg.overlay.show_in_streams = True  # equivalente a la antigua opción del panel
-            cfg.config_version = 3
+            if int(data.get("config_version", 1)) < 4 and cfg.source.capture_method == "screen":
+                cfg.source.capture_method = "auto"  # leer la ventana del juego, nunca el propio overlay
+            cfg.config_version = 4
             return cfg
         except Exception:  # config corrupta: se guarda copia y se parte de cero
             log.exception("No se pudo leer %s; se usan valores por defecto", p)
