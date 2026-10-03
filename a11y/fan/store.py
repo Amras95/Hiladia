@@ -94,13 +94,20 @@ class FanStore:
 class FanIndex:
     """Búsqueda de líneas de los paquetes activos de un juego (exacta por huella y aproximada por texto)."""
 
-    def __init__(self, packs: list[FanPack]):
+    def __init__(self, packs: list[FanPack], min_rank: int = 0):
+        """`min_rank`: de los paquetes de la comunidad, solo las líneas hechas con un traductor al menos tan
+        bueno como el que usa este jugador (si traduce con DeepL, no le valen las del traductor local)."""
+        from ..cloud.community import rank_of
+
+        packs = sorted(packs, key=lambda p: p.community)  # las fan-traducciones hechas a mano mandan
         self.packs = packs
         self._exact: dict[str, tuple[str, str]] = {}              # huella -> (traducción, id del paquete)
         self._buckets: dict[int, list[tuple[str, str, str]]] = {}  # longitud/8 -> [(clave, traducción, id)]
         self.glossary: dict[str, str | None] = {}
         for pack in packs:  # el primero tiene prioridad
             for ln in pack.lines:
+                if pack.community and min_rank and rank_of(ln.e) < min_rank:
+                    continue
                 self._exact.setdefault(ln.key, (ln.tgt, pack.id))
                 if ln.src:
                     k = normalize_key(ln.src)

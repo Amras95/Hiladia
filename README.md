@@ -196,6 +196,18 @@ la más parecida, con el mismo alto de letra y un espaciado que iguala el ancho.
 la primera vez y se guarda por juego. No se «fabrica» una fuente con letras recortadas de la pantalla, porque
 la traducción necesita letras que casi nunca salen en el original (á, ñ, ¿…) y quedaría a trozos.
 
+### Traducciones de la comunidad
+
+Lo que traduce cada jugador puede compartirse automáticamente (la app lo pregunta la primera vez; *Ajustes →
+Comunidad*). Al empezar a jugar, la app descarga lo que otros ya tradujeron de ese juego y lo usa como una
+fan-traducción: esas líneas aparecen al instante, sin traducir en directo.
+
+- Del texto del juego solo se sube una **huella**, nunca el texto (el guion tiene derechos de autor).
+- No se sube nada que parezca un dato personal (correos, enlaces, @usuarios, números largos).
+- Las fan-traducciones hechas a mano mandan sobre las de la comunidad, y si traduces con DeepL o una IA no se
+  usan las líneas que otros tradujeron con el traductor local (peores).
+- El servidor está en `cloud/` (Cloudflare Worker + D1): ver `cloud/README.md` para publicarlo.
+
 ### Leer en voz alta (opcional)
 
 En la ventana principal, **«Leer en voz alta»** (o **Ctrl+Alt+V**) lee los **diálogos** con las voces de Windows;

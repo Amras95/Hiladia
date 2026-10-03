@@ -126,6 +126,7 @@ class SettingsDialog(QDialog):
         tabs.addTab(self._glossary_tab(), "Glosario")
         tabs.addTab(self._appearance_tab(), "Apariencia")
         tabs.addTab(_scroll(self._voice_tab()), "Lectura en voz alta")
+        tabs.addTab(_scroll(self._community_tab()), "Comunidad")
         tabs.addTab(self._hotkeys_tab(), "Atajos")
         tabs.addTab(self._app_tab(), "Esta aplicación")
         layout.addWidget(tabs)
@@ -429,6 +430,38 @@ class SettingsDialog(QDialog):
         f.addRow("Máximo de textos en el panel:", self.max_items)
         return w
 
+    def _community_tab(self) -> QWidget:
+        from ..cloud import COMMUNITY_URL
+
+        c = self.cfg.community
+        w = QWidget()
+        f = QFormLayout(w)
+        info = QLabel("Lo que traduces se puede compartir para que la siguiente persona que juegue al mismo juego lo "
+                      "tenga ya traducido, sin esperar a la traducción en directo (y sin gastar su DeepL o su IA). "
+                      "Se envía la traducción y una huella del texto original —no el texto del juego—, el nombre del "
+                      "juego y un identificador aleatorio de esta instalación. Nunca capturas de pantalla ni textos "
+                      "que parezcan datos personales (correos, enlaces, números largos).")
+        info.setWordWrap(True)
+        info.setProperty("role", "muted")
+        f.addRow(info)
+        self.comm_share = QCheckBox("Compartir automáticamente lo que traduzco")
+        self.comm_share.setChecked(bool(c.share))
+        f.addRow(self.comm_share)
+        self.comm_download = QCheckBox("Usar las traducciones de la comunidad (se descargan al empezar a jugar)")
+        self.comm_download.setChecked(c.download)
+        f.addRow(self.comm_download)
+        self.comm_url = QLineEdit(c.url)
+        self.comm_url.setPlaceholderText(COMMUNITY_URL or "https://… (dirección del servidor de la comunidad)")
+        f.addRow("Servidor:", self.comm_url)
+        url = (c.url or COMMUNITY_URL).rstrip("/")
+        if url:
+            link = QLabel(f'<a href="{url}/privacy">Qué se guarda y para qué</a>')
+            link.setOpenExternalLinks(True)
+            f.addRow(link)
+        else:
+            f.addRow(QLabel("Aún no hay servidor configurado: compartir y descargar están desactivados."))
+        return w
+
     def _voice_tab(self) -> QWidget:
         from ..voice import pick_defaults, voices_for
         from ..voice.tts import create_engine
@@ -620,6 +653,10 @@ class SettingsDialog(QDialog):
             seq = edit.keySequence().toString(QKeySequence.PortableText)
             if seq:
                 setattr(self.cfg.hotkeys, key, seq)
+        c = self.cfg.community
+        c.share = self.comm_share.isChecked()
+        c.download = self.comm_download.isChecked()
+        c.url = self.comm_url.text().strip()
         v = self.cfg.voice
         v.enabled = self.voice_on.isChecked()
         v.read = self.voice_read.currentData() or "translation"

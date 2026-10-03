@@ -119,6 +119,24 @@ class TranslationService:
         self.stats.cache_hits += len(result)
         return result
 
+    def best_cached(self, texts: list[str]) -> dict[str, tuple[str, str]]:
+        """Mejor traducción guardada de cada texto y con qué motor se hizo (para compartirla con la comunidad).
+        No incluye lo que viene de una fan-traducción instalada (eso ya es de otros)."""
+        if self.cache is None or not texts:
+            return {}
+        texts = [t for t in texts if not (self.fan and self.fan.lookup(t))]
+        prot = self._protector()
+        keys = {self._cache_key(t, prot): t for t in texts}
+        out: dict[str, tuple[str, str]] = {}
+        for engine in self._engines():  # en orden: el principal (el mejor) primero
+            pending = [k for k, t in keys.items() if t not in out]
+            if not pending:
+                break
+            name = _cache_name(engine)
+            for k, v in self.cache.get_many(name, self.src, self.tgt, pending).items():
+                out[keys[k]] = (v, name)
+        return out
+
     def translate(self, texts: list[str]) -> dict[str, str]:
         """Devuelve {texto: traducción}. Si falla y no hay reserva, lanza TranslationError."""
         texts = list(dict.fromkeys(t for t in texts if t))

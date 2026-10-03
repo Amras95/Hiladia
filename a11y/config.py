@@ -101,6 +101,14 @@ class VoiceConfig:
 
 
 @dataclass
+class CommunityConfig:
+    share: bool | None = None        # compartir lo traducido (None = aún no se ha preguntado)
+    download: bool = True            # usar las traducciones de la comunidad al jugar
+    url: str = ""                    # servidor ("" = el de la app, a11y/cloud/community.py)
+    client_id: str = ""              # identificador aleatorio de esta instalación (no es personal)
+
+
+@dataclass
 class OverlayConfig:
     mode: str = "panel"              # "panel" | "inplace"
     font_family: str = "Segoe UI"
@@ -149,6 +157,7 @@ class AppConfig:
     hotkeys: HotkeyConfig = field(default_factory=HotkeyConfig)
     ui: UiConfig = field(default_factory=UiConfig)
     voice: VoiceConfig = field(default_factory=VoiceConfig)
+    community: CommunityConfig = field(default_factory=CommunityConfig)
     config_version: int = 5
 
     # ------------------------------------------------------------------ io

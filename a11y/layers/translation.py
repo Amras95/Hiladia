@@ -259,6 +259,7 @@ class TranslationPipeline:
         self.make_plates = False                 # reconstruir el fondo de detrás del texto (modo "encima")
         self.game_title: GameTitle | None = None  # el logotipo/título del juego no se traduce
         self.speech = False                      # anotar diálogos, personaje y bocas (lectura en voz alta)
+        self.community = None                    # CommunityUploader: comparte lo traducido (si el jugador quiere)
         self._mouths = None
         self._roots = None
         self._plates: dict[str, tuple] = {}      # clave -> (rect, plate, plate_rect, busy)
@@ -428,6 +429,8 @@ class TranslationPipeline:
             return StepResult(status="La fuente no está disponible (¿ventana minimizada o cerrada?)")
         self._apply_mask(frame)
         upgraded = self.service.pop_upgrades()  # traducciones mejores llegadas en segundo plano
+        if upgraded and self.community is not None:
+            self.community.note(upgraded)  # la buena también se comparte (sustituye a la rápida)
         if upgraded:
             self._translations.update(upgraded)
             for it in self._last_items:
@@ -524,6 +527,9 @@ class TranslationPipeline:
             self._attach_plates(result.items, frame)
         if self.speech:
             self._annotate_speech(result.items, detected)
+        if self.community is not None:
+            self.community.note(it.key for it in result.items
+                                if it.translation and not it.live and not it.stuck and it.translation != it.key)
         self._last_items = result.items
         return result
 
@@ -600,6 +606,8 @@ class TranslationPipeline:
         self._plates = keep
 
     def close(self) -> None:
+        if self.community is not None:
+            self.community.close(2.0)  # último envío de lo traducido (sin esperar más de 2 s)
         self.grabber.close()
         self.service.close()
 

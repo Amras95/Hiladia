@@ -1,0 +1,8 @@
+name = "ariadna-comunidad"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ariadna-comunidad"
+database_id = "PON_AQUI_EL_ID_QUE_TE_DA_wrangler_d1_create"

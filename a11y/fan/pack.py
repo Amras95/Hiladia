@@ -66,6 +66,7 @@ class FanLine:
     tgt: str
     src: str = ""
     h: str = ""
+    e: str = ""   # paquetes de la comunidad: con qué traductor se hizo (deepl, local…)
 
     @property
     def key(self) -> str:
@@ -85,6 +86,7 @@ class FanPack:
     url: str = ""
     glossary: list[dict] = field(default_factory=list)
     lines: list[FanLine] = field(default_factory=list)
+    community: bool = False   # traducciones automáticas compartidas por los jugadores (no hechas a mano)
 
     # ------------------------------------------------------------------ io
     @classmethod
@@ -108,7 +110,7 @@ class FanPack:
                 continue
             if not ln.get("src") and not ln.get("h"):
                 raise PackError(f"La línea {i + 1} no tiene «src» ni «h»")
-            lines.append(FanLine(str(ln["tgt"]), str(ln.get("src", "")), str(ln.get("h", ""))))
+            lines.append(FanLine(str(ln["tgt"]), str(ln.get("src", "")), str(ln.get("h", "")), str(ln.get("e", ""))))
         glossary = [{"term": str(e["term"]), "translation": e.get("translation") or None}
                     for e in data.get("glossary", []) if isinstance(e, dict) and str(e.get("term", "")).strip()]
         return cls(id=str(data["id"]), name=str(data["name"]),
@@ -117,12 +119,15 @@ class FanPack:
                    source_lang=str(data.get("source_lang", "en")), target_lang=str(data["target_lang"]),
                    authors=[str(a) for a in data.get("authors", [])], version=str(data.get("version", "1.0")),
                    license=str(data.get("license", "")), url=str(data.get("url", "")),
-                   glossary=glossary, lines=lines)
+                   glossary=glossary, lines=lines, community=bool(data.get("community", False)))
 
     def to_dict(self, include_source: bool = True) -> dict:
         d = asdict(self)
         d["lines"] = [({"src": ln.src, "tgt": ln.tgt} if include_source and ln.src
                        else {"h": ln.key, "tgt": ln.tgt}) for ln in self.lines]
+        for out, ln in zip(d["lines"], self.lines):
+            if ln.e:
+                out["e"] = ln.e
         return {"format": FORMAT, **d}
 
     def to_json(self, include_source: bool = True) -> str:

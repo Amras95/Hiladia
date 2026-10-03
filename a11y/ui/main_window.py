@@ -72,6 +72,7 @@ def _label(text: str, role: str | None = None, wrap: bool = False) -> QLabel:
 
 class MainWindow(QMainWindow):
     lookup_finished = Signal(str)
+    community_ready = Signal(str)   # llegó el paquete de traducciones de la comunidad (id del paquete)
     def __init__(self, cfg: AppConfig):
         super().__init__()
         self.cfg = cfg
@@ -95,6 +96,7 @@ class MainWindow(QMainWindow):
         self._retiring: list = []   # hilos que se están cerrando solos tras «Detener»
         self._game_timer = QTimer(self, interval=1000, timeout=self._watch_game)
         self._game_timer.start()
+        self.community_ready.connect(self._on_community_ready)
         self._own_timer = QTimer(self, interval=500, timeout=self._refresh_own_windows)
         self._own_timer.start()
         self._fs_checks = 0
@@ -434,7 +436,11 @@ class MainWindow(QMainWindow):
         tcfg = copy.deepcopy(self.cfg.translation)
         gcfg = copy.deepcopy(self.cfg.glossary)
         cache, glossary = self.cache, self.glossary
-        fan_index = FanIndex(self._fan_packs())
+        from ..cloud import rank_of
+
+        min_rank = rank_of(tcfg.translator)
+        fan_index = FanIndex(self._fan_packs(), min_rank)
+        community = self._community_setup()
         info = self.glossary.web_info(self.cfg.glossary.game) or {}
         titles = [self.game_title(), info.get("label", ""), info.get("query", "")]
         ocfg = self.cfg.overlay
@@ -489,6 +495,10 @@ class MainWindow(QMainWindow):
                                          fan=fan_index)
             progress("Traduciendo")
             pipeline = TranslationPipeline(grabber, ocr, service, tcfg)
+            if community is not None:
+                from ..cloud import CommunityUploader
+
+                pipeline.community = CommunityUploader(resolve=service.best_cached, **community)
             pipeline.make_plates = make_plates
             pipeline.speech = speech
             pipeline.game_title = title
@@ -515,6 +525,88 @@ class MainWindow(QMainWindow):
         self.worker.start()
         self._set_running_ui(True)
         self.lookup_game()
+
+    # ============================================================ comunidad
+    def _community_url(self) -> str:
+        from ..cloud import COMMUNITY_URL
+
+        return (self.cfg.community.url or COMMUNITY_URL).strip()
+
+    def _community_setup(self) -> dict | None:
+        """Pregunta una vez si compartir, descarga las traducciones de la comunidad y prepara el envío."""
+        url = self._community_url()
+        c = self.cfg.community
+        if not url or self.cfg.translation.translator == "none":
+            return None
+        if not c.client_id:
+            import uuid
+
+            c.client_id = uuid.uuid4().hex
+            self.cfg.save()
+        if c.share is None:
+            answer = QMessageBox.question(
+                self, "Compartir traducciones",
+                "¿Quieres compartir automáticamente lo que traduzcas para que otras personas puedan jugar a este "
+                "juego ya traducido, sin esperar a la traducción en directo?\n\n"
+                "Se envía la traducción de cada texto y una huella del texto original (no el texto del juego), "
+                "el nombre del juego y un identificador aleatorio de esta instalación. Nunca capturas, ni textos "
+                "que parezcan datos personales.\n\nPuedes cambiarlo cuando quieras en Ajustes → Comunidad.",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+            c.share = answer == QMessageBox.Yes
+            self.cfg.save()
+        game, title, qid, process = self._game_identity()
+        if c.download:
+            self._download_community(url, game or process, title, process, qid)
+        if not c.share:
+            return None
+        from ..config import app_data_dir
+
+        return {"base_url": url, "client_id": c.client_id,
+                "game": {"id": game or process or "general", "title": title, "process": process, "qid": qid},
+                "src": self.cfg.translation.source_lang, "tgt": self.cfg.translation.target_lang,
+                "state_path": app_data_dir() / "community_sent.json"}
+
+    def _download_community(self, url: str, game_id: str, title: str, process: str, qid: str) -> None:
+        import threading
+
+        from ..cloud import fetch_pack
+
+        src = self.cfg.translation.source_lang if self.cfg.translation.source_lang != "auto" else "en"
+        tgt = self.cfg.translation.target_lang
+
+        def run():
+            try:
+                data = fetch_pack(url, game_id, src, tgt)
+            except Exception as exc:
+                log.info("No se pudieron descargar las traducciones de la comunidad: %s", exc)
+                return
+            if not data:
+                return
+            g = data.setdefault("game", {})
+            # que el paquete se reconozca con este mismo juego aunque el servidor tenga otro título
+            g["process"] = list(dict.fromkeys((g.get("process") or []) + ([process] if process else [])
+                                              + ([game_id] if game_id else [])))
+            g.setdefault("title", title)
+            try:
+                pack = self.fan_store.install(data)
+            except Exception as exc:
+                log.warning("Paquete de la comunidad no válido: %s", exc)
+                return
+            self.community_ready.emit(pack.id)
+
+        threading.Thread(target=run, name="community-download", daemon=True).start()
+
+    def _on_community_ready(self, pack_id: str) -> None:
+        from ..cloud import rank_of
+
+        pack = self.fan_store.get(pack_id)
+        self._update_fan_label()
+        pipeline = getattr(self.worker, "pipeline", None) if self.worker is not None else None
+        if pipeline is not None:
+            pipeline.service.fan = FanIndex(self._fan_packs(), rank_of(self.cfg.translation.translator))
+        if pack is not None:
+            self.statusBar().showMessage(f"Traducciones de la comunidad: {len(pack.lines)} textos de este juego "
+                                         "ya traducidos por otros jugadores (no hace falta traducirlos).", 10000)
 
     def _translator_label(self) -> str:
         cls = TRANSLATORS.get(self.cfg.translation.translator)
@@ -653,6 +745,9 @@ class MainWindow(QMainWindow):
             parts.append(f"{res.requests} peticiones de traducción")
         if res.improving:
             parts.append(f"mejorando {res.improving} en segundo plano")
+        uploader = getattr(getattr(self.worker, "pipeline", None), "community", None) if self.worker else None
+        if uploader is not None and uploader.sent_total:
+            parts.append(f"{uploader.sent_total} compartidas con la comunidad")
         self._set_status(" · ".join(parts))
 
     def _set_running_ui(self, running: bool) -> None:
