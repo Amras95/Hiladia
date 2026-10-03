@@ -336,6 +336,10 @@ class SettingsDialog(QDialog):
         self.match_font = QCheckBox("«Encima del texto»: imitar la letra del juego (busca la fuente más parecida)")
         self.match_font.setChecked(getattr(o, "match_font", True))
         f.addRow(self.match_font)
+        self.natural_bg = QCheckBox("«Encima del texto»: fondo natural (borra las letras originales y deja el fondo "
+                                    "del juego, sin recuadro)")
+        self.natural_bg.setChecked(getattr(o, "natural_background", True))
+        f.addRow(self.natural_bg)
         self.smooth = QCheckBox("Transiciones suaves (la traducción aparece y se escribe poco a poco)")
         self.smooth.setChecked(getattr(o, "smooth", True))
         f.addRow(self.smooth)
@@ -434,6 +438,7 @@ class SettingsDialog(QDialog):
         o.match_game_style = self.match_style.isChecked()
         o.track_motion = self.track_motion.isChecked()
         o.match_font = self.match_font.isChecked()
+        o.natural_background = self.natural_bg.isChecked()
         o.smooth = self.smooth.isChecked()
         o.show_in_streams = self.show_streams.isChecked()
         o.persist_seconds = self.persist.value()

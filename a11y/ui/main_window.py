@@ -415,6 +415,8 @@ class MainWindow(QMainWindow):
         gcfg = copy.deepcopy(self.cfg.glossary)
         cache, glossary = self.cache, self.glossary
         fan_index = FanIndex(self._fan_packs())
+        ocfg = self.cfg.overlay
+        make_plates = ocfg.mode == "inplace" and ocfg.match_game_style and ocfg.natural_background
 
         def build(progress) -> TranslationPipeline:
             grabber = Grabber(source, scfg.capture_method, scfg.region)
@@ -462,6 +464,7 @@ class MainWindow(QMainWindow):
                                          fan=fan_index)
             progress("Traduciendo")
             pipeline = TranslationPipeline(grabber, ocr, service, tcfg)
+            pipeline.make_plates = make_plates
             if live_note:
                 pipeline.live_note = ("Traducción en directo no disponible: " + live_note +
                                       ". El texto se traducirá cuando termine de escribirse.")
@@ -784,6 +787,10 @@ class MainWindow(QMainWindow):
         self.move_btn.setEnabled(self.cfg.overlay.mode == "panel")
         if self.overlay is not None:
             self._ensure_overlay()
+        pipeline = getattr(self.worker, "pipeline", None) if self.worker is not None else None
+        if pipeline is not None:
+            o = self.cfg.overlay
+            pipeline.make_plates = o.mode == "inplace" and o.match_game_style and o.natural_background
 
     def toggle_overlay(self) -> None:
         self.overlay_hidden = not self.overlay_hidden

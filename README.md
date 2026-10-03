@@ -166,6 +166,14 @@ posición:
   0,7 s, la completa espera un momento a que el texto termine y aparece «escribiéndose», con un fundido suave.
   Se puede desactivar en *Ajustes → Apariencia → Transiciones suaves*.
 
+### Fondo natural
+
+En el modo «Encima del texto», la traducción no lleva un recuadro de color: la app copia el fondo que hay detrás
+del texto (degradados, texturas, lo que se ve a través de un cuadro semitransparente), **borra las letras
+originales** rellenando su hueco con lo que las rodea, y pinta la traducción encima. Fuera de las letras la copia
+es idéntica al juego, así que no se nota el borde. Si el fondo tiene mucho dibujo, la letra lleva un contorno fino
+para leerse bien. Se puede volver al recuadro en *Ajustes → Apariencia → «Fondo natural»*.
+
 ### La letra del juego
 
 Con *Ajustes → Apariencia → «Imitar la letra del juego»*, la app compara cada estilo de texto del juego

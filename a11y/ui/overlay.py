@@ -12,7 +12,8 @@ import time
 from dataclasses import dataclass, replace
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPen, QTextLayout, QTextOption
+from PySide6.QtGui import (QColor, QFont, QFontMetrics, QGuiApplication, QImage, QPainter, QPen, QTextLayout,
+                           QTextOption)
 from PySide6.QtWidgets import QWidget
 
 from ..config import OverlayConfig
@@ -109,6 +110,8 @@ class OverlayBase(QWidget):
         self._anim = QTimer(self, interval=16, timeout=self._tick)  # ~60 fps solo mientras algo se anima
         self.font_matcher = None  # FontMatcher: fuente parecida a la del juego para cada estilo de texto
         self._match = None
+        self._plate = None
+        self._plate_cache: dict[int, tuple] = {}
         self._last_tick = time.monotonic()
 
     # ------------------------------------------------------------ native
@@ -618,6 +621,7 @@ class InplaceOverlay(OverlayBase):
         text = item.translation or ""
         st = item.style
         self._match = None
+        self._plate = self._plate_for(item)
         if self.cfg.match_game_style and st is not None:
             bg = QColor(*st.bg)                      # opaco: tiene que tapar el texto original
             fg = QColor(*st.fg)
@@ -680,6 +684,28 @@ class InplaceOverlay(OverlayBase):
 
         self._draw_patch(p, box, width, br, px, font, text, bg, fg)
 
+    def _plate_for(self, item: TranslatedItem):
+        """Fondo del juego sin las letras (QImage y dónde dibujarlo), si hay y el texto no se ha movido."""
+        st = item.style
+        if (st is None or getattr(st, "plate", None) is None or not self.cfg.match_game_style
+                or not getattr(self.cfg, "natural_background", True)):
+            return None
+        ax, ay = st.plate_anchor
+        dx, dy = item.rect[0] - ax, item.rect[1] - ay
+        if abs(dx) > 4 or abs(dy) > 4:
+            return None  # el texto se ha movido: ese trozo de fondo ya no es el de debajo
+        img = self._plate_cache.get(id(st.plate))
+        if img is None or img[0] is not st.plate:
+            arr = st.plate
+            h, w = arr.shape[:2]
+            qimg = QImage(arr.data, w, h, int(arr.strides[0]), QImage.Format_BGR888)
+            if len(self._plate_cache) > 64:
+                self._plate_cache.clear()
+            img = (arr, qimg)  # se guarda el array: QImage no copia los datos
+            self._plate_cache[id(st.plate)] = img
+        px, py, pw, ph = st.plate_rect
+        return img[1], self._to_local((px + dx, py + dy, pw, ph)), float(getattr(st, "plate_busy", 0.0))
+
     def _fit_two_lines(self, text: str, cap: float, box_h: float, start_px: int):
         """Tamaño de letra más grande con el que el texto cabe en `cap` de ancho y, como mucho, dos líneas
         que no se salgan mucho del alto del botón. None si ni así cabe."""
@@ -703,9 +729,17 @@ class InplaceOverlay(OverlayBase):
         if target.bottom() > self.height():
             target.moveBottom(self.height() - 2)
         pad = max(4.0, px * 0.3)
-        p.setPen(Qt.NoPen)
-        p.setBrush(bg)
-        p.drawRoundedRect(target.adjusted(-pad, -pad * 0.3, pad, pad * 0.3), 5, 5)
+        plate = getattr(self, "_plate", None)
+        if plate is not None:
+            # Fondo natural: el del propio juego con las letras borradas (no se nota ningún recuadro)
+            qimg, where, busy = plate
+            p.drawImage(where, qimg)
+            if busy > 12:
+                self._outline(p, target, font, text, single, fg)  # fondo con mucho dibujo: contorno
+        else:
+            p.setPen(Qt.NoPen)
+            p.setBrush(bg)
+            p.drawRoundedRect(target.adjusted(-pad, -pad * 0.3, pad, pad * 0.3), 5, 5)
         p.setFont(font)
         flags = (Qt.TextSingleLine if single else Qt.TextWordWrap) | Qt.AlignLeft | Qt.AlignTop
         chars = getattr(self, "_chars", None)
@@ -721,6 +755,20 @@ class InplaceOverlay(OverlayBase):
         p.drawText(target.translated(max(1.0, px / 22), max(1.0, px / 22)), flags, text)
         p.setPen(fg)
         p.drawText(target, flags, text)
+
+    def _outline(self, p: QPainter, target: QRectF, font: QFont, text: str, single: bool, fg: QColor) -> None:
+        """Contorno fino del color contrario a la letra, para que se lea sobre un fondo con dibujo."""
+        ring = QColor(0, 0, 0, 170) if fg.lightnessF() > 0.5 else QColor(255, 255, 255, 170)
+        flags = (Qt.TextSingleLine if single else Qt.TextWordWrap) | Qt.AlignLeft | Qt.AlignTop
+        chars = getattr(self, "_chars", None)
+        shown = text if chars is None or chars >= len(text) else None
+        for ox, oy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            if shown is not None:
+                p.setFont(font)
+                p.setPen(ring)
+                p.drawText(target.translated(ox, oy), flags, shown)
+            else:
+                self._draw_partial(p, target.translated(ox, oy), font, text, chars, single, ring)
 
     @staticmethod
     def _draw_partial(p: QPainter, target: QRectF, font: QFont, text: str, chars: int, single: bool,

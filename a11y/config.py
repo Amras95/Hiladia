@@ -103,6 +103,7 @@ class OverlayConfig:
     match_game_style: bool = True    # "encima del texto": copiar colores y tamaño del texto del juego
     track_motion: bool = True        # "encima del texto": mover la traducción si el texto se desplaza
     match_font: bool = True          # "encima del texto": usar la fuente instalada más parecida a la del juego
+    natural_background: bool = True  # "encima del texto": borrar las letras y dejar el fondo del juego (sin recuadro)
     smooth: bool = True              # aparición suave, traducción que se "escribe" y menos cambios al escribirse
     hide_from_capture: bool = True   # (obsoleto, sustituido por show_in_streams)
     show_in_streams: bool = False    # que las traducciones se vean en Discord, OBS, grabaciones y capturas

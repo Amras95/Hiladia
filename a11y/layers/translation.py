@@ -35,6 +35,11 @@ class TextStyle:
     sample: object = field(default=None, compare=False, repr=False)
     sample_ink_h: float = field(default=0.0, compare=False, repr=False)
     sample_text: str = field(default="", compare=False, repr=False)
+    # Fondo "limpio" (el del juego sin las letras), para que la traducción no lleve un recuadro liso
+    plate: object = field(default=None, compare=False, repr=False)
+    plate_rect: tuple = field(default=(), compare=False, repr=False)    # dónde va, en el escritorio
+    plate_anchor: tuple = field(default=(), compare=False, repr=False)  # posición del texto al sacarlo
+    plate_busy: float = field(default=0.0, compare=False, repr=False)   # cuánto dibujo tiene ese fondo
 
     def contrast(self) -> float:
         """Contraste WCAG entre letras y fondo (1 = invisible, 21 = negro sobre blanco)."""
@@ -204,6 +209,8 @@ class TranslationPipeline:
         # Devuelve False cuando el juego no está en primer plano (se pausa y se ocultan las traducciones)
         self.active_provider: Callable[[], bool] | None = None
         self.font_samples = True                 # enviar muestras para imitar la letra del juego
+        self.make_plates = False                 # reconstruir el fondo de detrás del texto (modo "encima")
+        self._plates: dict[str, tuple] = {}      # clave -> (rect, plate, plate_rect, busy)
         self._sampled: dict[str, int] = {}       # estilo -> muestras enviadas
 
     # --------------------------------------------------------------- helpers
@@ -456,8 +463,37 @@ class TranslationPipeline:
                                        live=k not in self._translations and k in live,
                                        stuck=k not in self._translations and self._cooldown.get(k, 0) > now)
                         for k, (_, rect, style) in zip(keys, detected)]
+        if self.make_plates:
+            self._attach_plates(result.items, frame)
         self._last_items = result.items
         return result
+
+    def _attach_plates(self, items: list[TranslatedItem], frame: Frame) -> None:
+        """Fondo del juego sin las letras originales, para pintar encima la traducción sin recuadro."""
+        from .plate import busy, clean_plate
+
+        keep = {}
+        for it in items:
+            st = it.style
+            if it.translation is None or st is None:
+                continue
+            cached = self._plates.get(it.key)
+            if cached is not None and all(abs(a - b) <= 3 for a, b in zip(cached[0], it.rect)):
+                _, plate, prect, bz = cached
+            else:
+                local = (it.rect[0] - frame.left, it.rect[1] - frame.top, it.rect[2], it.rect[3])
+                try:
+                    got = clean_plate(frame.image, local, st.fg, st.bg, st.line_h)
+                except Exception:
+                    log.debug("No se pudo limpiar el fondo", exc_info=True)
+                    got = None
+                if got is None:
+                    continue
+                plate, (px, py, pw, ph) = got
+                prect, bz = (px + frame.left, py + frame.top, pw, ph), busy(plate)
+            keep[it.key] = (it.rect, plate, prect, bz)
+            st.plate, st.plate_rect, st.plate_anchor, st.plate_busy = plate, prect, it.rect[:2], bz
+        self._plates = keep
 
     def close(self) -> None:
         self.grabber.close()
