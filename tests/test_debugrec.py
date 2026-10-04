@@ -52,3 +52,36 @@ def test_recorder_stops_at_its_limit(tmp_path: Path, monkeypatch):
     assert rec.note(img, (0, 0), changed=True) == 1
     assert rec.note(img, (0, 0), changed=True) == 2
     assert rec.full and rec.note(img, (0, 0), changed=True) is None
+
+
+def test_odd_moments_are_detected_and_your_marks_are_kept(tmp_path: Path, monkeypatch):
+    from a11y.layers import translation as tr_mod
+    from a11y.layers.translation import StepResult, TranslatedItem
+
+    clock = [100.0]
+    monkeypatch.setattr(tr_mod.time, "monotonic", lambda: clock[0])
+    p = TranslationPipeline(FakeGrabber([noise(1)]), FakeOcr([[]]),
+                            TranslationService(FakeTranslator(), TranslationCache(tmp_path / "c.sqlite"), "en", "es"),
+                            TranslationConfig())
+    rec = DebugRecorder(tmp_path / "dbg")
+    p.debug = rec
+
+    class F:
+        image = np.zeros((100, 200, 3), np.uint8)
+        left = top = 0
+
+    def step(tr, rect=(10, 10, 100, 20)):
+        res = StepResult(items=[TranslatedItem("Hello there", "Hello there", tr, rect)])
+        p._debug_note(F, res, True)
+
+    step(None)
+    clock[0] += 1.6
+    step("Hola")                           # tardó 1,6 s
+    clock[0] += 0.5
+    step("Hola", (10, 40, 100, 20))         # saltó 30 px
+    rec.mark()
+    clock[0] += 0.5
+    step("Hola", (10, 40, 100, 20))
+    folder = rec.close()
+    summary = (folder / "resumen.txt").read_text(encoding="utf-8")
+    assert "tardó 1.6 s" in summary and "se movió 30 px" in summary and "Marcado por ti: 1" in summary

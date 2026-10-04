@@ -1273,6 +1273,12 @@ class MainWindow(QMainWindow):
             self.toggle_voice()
         elif action == "debug_record":
             self.debug_btn.setChecked(not self.debug_btn.isChecked())
+        elif action == "debug_mark":
+            if self._debug_rec is not None:
+                self._debug_rec.mark()
+                self.statusBar().showMessage("Marcado: aquí ha pasado algo raro (se apunta en la depuración)", 4000)
+            else:
+                self.statusBar().showMessage("Para marcar un momento, primero pulsa «Grabar depuración».", 6000)
 
     def clear_cutscenes(self) -> None:
         """Empieza de cero lo aprendido del juego: las cinemáticas grabadas y las frases ya vistas (las que sirven

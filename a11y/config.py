@@ -145,6 +145,7 @@ class HotkeyConfig:
     save_snapshot: str = "Ctrl+Alt+S"
     toggle_voice: str = "Ctrl+Alt+V"
     debug_record: str = "Ctrl+Alt+D"
+    debug_mark: str = "Ctrl+Alt+M"
 
 
 @dataclass

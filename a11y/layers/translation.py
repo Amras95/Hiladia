@@ -1004,6 +1004,8 @@ class TranslationPipeline:
         self.debug = None                        # DebugRecorder: grabación de depuración (botón de la ventana)
         self._late: dict[str, tuple] = {}         # frase que se fue sin traducir -> (personaje, cuándo se fue)
         self._dbg_skip: list[tuple] = []         # (texto, rect, motivo) descartado en esta lectura
+        self._dbg_events: list[tuple] = []       # cosas raras detectadas aún sin apuntar
+        self._dbg_state = {"first": {}, "shown": {}, "gone": {}}
 
     # --------------------------------------------------------------- helpers
     CELL = 16  # tamaño de las zonas (en la miniatura de 320 px) para detectar cambios pequeños
@@ -1820,10 +1822,15 @@ class TranslationPipeline:
     def _debug_note(self, frame: Frame, result: StepResult, changed: bool, detected=(), extra: str = "") -> None:
         """Grabación de depuración: guarda esta imagen con lo leído, lo descartado y lo que se pone."""
         rec = self.debug
-        if rec is None or not rec.due(changed):
+        if rec is None:
             return
         if rec.closed:
             self.debug = None
+            return
+        self._dbg_events += self._debug_events(result)
+        if self._dbg_events:
+            changed = True   # algo raro: esta imagen se guarda
+        if not rec.due(changed):
             return
         cine = ""
         if self.cutscenes is not None:
@@ -1837,7 +1844,48 @@ class TranslationPipeline:
             extra = (extra + "  " if extra else "") + "Se quitan: " + "; ".join(repr(k[:60]) for k in result.drop)
         result.debug_seq = rec.note(frame.image, (frame.left, frame.top), changed=changed, items=result.items,
                                     skipped=self._dbg_skip if changed else (), ocr=[(d[0], d[1]) for d in detected],
-                                    status=status, extra=extra)
+                                    status=status, extra=extra, events=self._dbg_events)
+        if result.debug_seq is not None:
+            self._dbg_events = []
+
+    def _debug_events(self, result: StepResult) -> list:
+        """Lo que se nota como "raro" aunque pase poco: una traducción que tarda en salir (se ve el inglés), que se
+        mueve o salta estando ya puesta, que cambia de texto o que se va y vuelve enseguida."""
+        now = time.monotonic()
+        st = self._dbg_state
+        events = []
+        present = set()
+        for it in result.items:
+            k = it.key
+            present.add(k)
+            first = st["first"].setdefault(k, now)
+            shown = bool(it.translation) and it.translation != k and not it.stuck
+            if not shown:
+                continue
+            if k not in st["shown"]:
+                st["shown"][k] = (it.translation, tuple(it.rect))
+                gone = st["gone"].pop(k, None)
+                if gone is not None and now - gone < 1.5:
+                    events.append(("hueco", f"↺ «{k[:50]}» se fue y volvió en {now - gone:.1f} s"))
+                elif now - first >= 1.0 and not getattr(it, "instant", False):
+                    events.append(("tarde", f"⏱ «{k[:50]}» tardó {now - first:.1f} s en traducirse"))
+                continue
+            tr, rect = st["shown"][k]
+            h = max(1, rect[3])
+            moved = max(abs(a - b) for a, b in zip(rect[:2], tuple(it.rect)[:2]))
+            if moved > max(6, 0.3 * h):
+                events.append(("salto", f"↕ «{k[:50]}» se movió {moved} px"))
+            if tr != it.translation and not it.provisional:
+                events.append(("cambio", f"✎ «{k[:40]}»: «{(tr or '')[:40]}» → «{it.translation[:40]}»"))
+            st["shown"][k] = (it.translation, tuple(it.rect))
+        if result.changed:
+            for k in [k for k in st["shown"] if k not in present]:
+                del st["shown"][k]
+                st["gone"][k] = now
+            for k in [k for k in st["first"] if k not in present]:
+                del st["first"][k]
+            st["gone"] = {k: t for k, t in st["gone"].items() if now - t < 3.0}
+        return events
 
     def _book_images(self, items: list, frame: Frame) -> None:
         """Libro de traducciones: la imagen de cada frase (tal como salió en el juego) se guarda la primera vez

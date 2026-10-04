@@ -9,4 +9,4 @@ una vez publicada (se perderían configuración, caché y glosarios).
 APP_NAME = "Ariadna Guide"
 APP_ID = "AriadnaGuide"
 APP_TAGLINE = "Capas de accesibilidad para videojuegos"
-VERSION = "0.18.0"
+VERSION = "0.18.1"

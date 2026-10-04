@@ -64,6 +64,7 @@ Como el instalador no está firmado, Windows SmartScreen puede avisar: *Más inf
 | `Ctrl+Alt+R` | Dibujar la zona con texto |
 | `Ctrl+Alt+O` | Mostrar / ocultar el texto original |
 | `Ctrl+Alt+D` | Grabar / parar la depuración |
+| `Ctrl+Alt+M` | Marcar «aquí ha pasado algo raro» (grabando la depuración) |
 
 Se pueden cambiar en *Aplicación → Ajustes → Atajos*.
 
@@ -384,6 +385,11 @@ pulsarlo. En *Abrir carpeta de depuración* queda una carpeta con la fecha y la 
 - `resumen_NN.jpg`: hojas con 9 imágenes numeradas, para encontrar rápido el momento del fallo.
 
 Guarda como mucho 5 imágenes por segundo, solo cuando la pantalla cambia, y se para sola a las 900.
+
+Mientras graba, si ves algo raro pulsa **`Ctrl+Alt+M`**: esa imagen queda marcada. Además la app apunta sola lo que
+se nota "raro" aunque pase poco: una traducción que **tarda** en salir (se ve el inglés), que **se mueve o salta**
+estando ya puesta, que **cambia** de texto o que **se va y vuelve** enseguida. Todo eso, con el número de imagen,
+queda en `resumen.txt`.
 *Aplicación → Borrar lo aprendido de este juego* empieza de cero las cinemáticas grabadas y las frases ya vistas
 (útil si se guardaron mal con una versión anterior). Las traducciones y el glosario no se tocan.
 

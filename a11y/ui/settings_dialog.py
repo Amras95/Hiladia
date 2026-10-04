@@ -26,6 +26,7 @@ HOTKEY_LABELS = {
     "save_snapshot": "Guardar captura con traducciones",
     "toggle_voice": "Activar / desactivar la lectura en voz alta",
     "debug_record": "Grabar / parar la depuración",
+    "debug_mark": "Marcar «aquí ha pasado algo raro» (mientras se graba la depuración)",
 }
 
 

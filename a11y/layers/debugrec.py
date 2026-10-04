@@ -71,25 +71,45 @@ class DebugRecorder:
                         "rojo = descartado (motivo entre corchetes)\n\n")
         self._log.flush()
         self.closed = False
+        self._force = False
+        self._pending_marks = 0
+        self.events: list[tuple[int, str, str]] = []   # (imagen, tipo, texto): para el resumen al terminar
 
     # ------------------------------------------------------------- grabar
+    def mark(self) -> None:
+        """El jugador ha visto algo raro (atajo): la próxima imagen se guarda sí o sí, marcada."""
+        self._pending_marks += 1
+        self._force = True
+
     def due(self, changed: bool) -> bool:
         if self.closed or self.full:
             return False
+        if self._force:
+            return True
         gap = time.monotonic() - self._last
         return gap >= (MIN_GAP if changed else STILL_EVERY)
 
     def note(self, image: np.ndarray, origin: tuple[int, int], *, changed: bool, items: list = (),
-             skipped: list = (), ocr: list = (), status: str = "", extra: str = "") -> int | None:
-        """Guarda una imagen con lo que se ha hecho en ella. Devuelve su número (o None si no se guardó)."""
+             skipped: list = (), ocr: list = (), status: str = "", extra: str = "",
+             events: list = ()) -> int | None:
+        """Guarda una imagen con lo que se ha hecho en ella. Devuelve su número (o None si no se guardó).
+        `events`: (tipo, texto) de lo raro que se ha detectado (tarda, salta, cambia)."""
         if not self.due(changed):
             return None
         with self._lock:
             if self.closed:
                 return None
             self._last = time.monotonic()
+            self._force = False
             self.count += 1
             n = self.count
+            events = list(events)
+            if self._pending_marks:
+                events.insert(0, ("marca", "★ MARCADO POR TI (aquí viste algo raro)"))
+                self._pending_marks = 0
+            self.events += [(n, kind, text) for kind, text in events]
+            if events:
+                extra = "\n  ".join([t for _, t in events] + ([extra] if extra else []))
             if n >= self.max_frames:
                 self.full = True
             try:
@@ -193,11 +213,27 @@ class DebugRecorder:
                 self._log.close()
             except Exception:
                 pass
+            try:
+                self._summary()
+            except Exception:
+                log.debug("Depuración: no se pudo escribir el resumen", exc_info=True)
         try:
             self._sheets()
         except Exception:
             log.debug("Depuración: no se pudieron hacer las hojas de resumen", exc_info=True)
         return self.root
+
+    def _summary(self) -> None:
+        """resumen.txt: lo raro que se detectó (y dónde lo marcaste tú), con el número de imagen de cada cosa."""
+        names = {"marca": "Marcado por ti", "tarde": "Traducción que tardó", "salto": "Traducción que se movió",
+                 "cambio": "Traducción que cambió", "hueco": "Traducción que desapareció y volvió"}
+        lines = [f"Resumen de la grabación — {self.count} imágenes", ""]
+        for kind, title in names.items():
+            evs = [(n, t) for n, k, t in self.events if k == kind]
+            lines.append(f"{title}: {len(evs)}")
+            lines += [f"  #{n}: {t}" for n, t in evs[:60]]
+            lines.append("")
+        (self.root / "resumen.txt").write_text("\n".join(lines), encoding="utf-8")
 
     def _sheets(self) -> None:
         import cv2
