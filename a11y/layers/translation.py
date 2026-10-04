@@ -688,6 +688,7 @@ _REAL_SHORT = {"a", "i", "ok", "no", "go", "up", "on", "tv", "hp", "mp", "sp", "
 
 
 _ICON_DIGIT = re.compile(r"^[-–—/|\\lI]+[0-9][-–—/|\\lI]*$|^[0-9][-–—/|\\]+$")
+_COUNTER = re.compile(r"^\W*\d{1,3}\s*/\s*\d{1,3}\W*$")
 
 
 def is_key_name(text: str) -> bool:
@@ -725,9 +726,13 @@ def split_hint_row(img: np.ndarray, line) -> list:
         return [line]
     text = _GLUED_KEY.sub(r"\1 ", line.text.strip())
     tokens = text.split()
-    if len(tokens) < 2 or any(t[-1:] in ".!?…;," for t in tokens):
+    # el contador de páginas delante de un botón ("3/12? Skip Page"): va aparte, sin traducir
+    lead_counter = len(tokens) >= 2 and bool(_COUNTER.match(tokens[0])) and tokens[1][:1].isupper()
+    if len(tokens) < 2 or any(t[-1:] in ".!?…;," for t in tokens[1 if lead_counter else 0:]):
         return [line]
     junk = [_junk_token(t) for t in tokens]
+    if lead_counter:
+        junk[0] = True
     if not any(junk) or all(junk):
         return [line]
     groups, cur = [], []
@@ -740,7 +745,8 @@ def split_hint_row(img: np.ndarray, line) -> list:
             cur.append(i)
     if cur:
         groups.append(cur)
-    if len(groups) < 2 and not any(j and any(c.isalpha() for c in t) for t, j in zip(tokens, junk)):
+    if len(groups) < 2 and not any(j and any(c.isalpha() for c in t) for t, j in zip(tokens, junk)) \
+            and not lead_counter:
         return [line]   # "HP 120/120": un número al lado, no iconos
     # cada acción: corta (≤ 3 palabras) y empezando en mayúscula; si no, es una frase normal
     if any(len(g) > 3 or not (tokens[g[0]][:1].isupper() or tokens[g[0]].isdigit()) for g in groups):
@@ -1786,6 +1792,9 @@ class TranslationPipeline:
             self._translations.clear()   # has corregido el libro: se ponen tus traducciones
         if book is not None:
             self._book_version = book.version
+        for k in keys:
+            if k not in self._translations and _COUNTER.match(plain_text(k)):
+                self._translations[k] = k   # "1/3": un contador de páginas no se traduce (DeepL lo tomaba por fecha)
         for k in keys:
             if k not in self._translations and is_key_name(plain_text(k)):
                 self._translations[k] = k   # el nombre de una tecla ("Space", "[Esc]"): ni se traduce ni se tapa

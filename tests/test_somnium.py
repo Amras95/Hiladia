@@ -250,3 +250,17 @@ def test_pipeline_keeps_the_number_of_6_years_ago(tmp_path):
                             TranslationService(FakeTranslator(), TranslationCache(tmp_path / "c.sqlite"), "en", "es"),
                             TranslationConfig(ignore_dimmed=False, stability_passes=1))
     assert p.step().items[0].key == "6 Years Ago"
+
+
+def test_page_counter_is_not_a_date():
+    import numpy as np
+
+    from a11y.layers.translation import split_hint_row
+    from a11y.translate.service import implausible
+
+    img = np.zeros((1080, 1920, 3), np.uint8)
+    assert [p.text for p in split_hint_row(img, OcrLine("3/12? Skip Page", 1340, 420, 320, 30))] == ["Skip Page"]
+    assert implausible("3/12? Skip Page", "3 de diciembre: Saltar página")
+    assert not implausible("Meet me on 3/12 at the station, please.", "Nos vemos el 3 de diciembre en la estación.")
+    assert implausible("Inspecting people and objects will progress the story.",
+                       "Inspecting (los personajes y los objetos hacen avanzar la historia).")
