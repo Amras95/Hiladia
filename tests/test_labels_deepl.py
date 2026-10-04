@@ -162,12 +162,7 @@ def test_bad_cached_button_translations_are_asked_again(tmp_path):
     assert svc.cached(["Check", "Options"]) == {"Options": "Opciones"}
 
 
-def test_fixed_term_translation_goes_through_a_deepl_glossary(tmp_path):
-    """"Boss" → "Jefa": con el término congelado en <keep>, DeepL no puede ajustar la frase ("bajo Jefa"); con un
-    glosario de DeepL sí ("a las órdenes de la jefa")."""
-    from a11y.glossary import Glossary, GlossaryView
-    from a11y.translate import TranslationService
-
+def _glossary_deepl():
     class S(_Session):
         def post(self, url, json=None, **kw):
             self.bodies.append(json)
@@ -180,14 +175,58 @@ def test_fixed_term_translation_goes_through_a_deepl_glossary(tmp_path):
 
     d = DeepLTranslator("k:fx")
     d._session = S()
+    return d
+
+
+def test_fixed_name_translation_goes_through_a_deepl_glossary(tmp_path):
+    """Un nombre con traducción fija ("Kaname" → "Kanamé") va por un glosario de DeepL."""
+    from a11y.glossary import Glossary, GlossaryView
+    from a11y.translate import TranslationService
+
+    d = _glossary_deepl()
     g = Glossary(tmp_path / "g.sqlite")
-    g.set_term("somnium", "Boss", "Jefa")
+    g.set_term("somnium", "Kaname", "Kanamé")
     g.set_term("somnium", "Somnium", None)
     svc = TranslationService(d, None, "en", "es", GlossaryView(g, "somnium"))
-    svc.translate(["Mr. Ryuki, you're working under Boss in the Somnium, right?"])
+    svc.translate(["Kaname is in the Somnium, right?"])
     gloss, req = d._session.bodies[0], d._session.bodies[1]
-    assert "Boss\tJefa" in gloss["entries"] and gloss["source_lang"] == "en"
+    assert "Kaname\tKanamé" in gloss["entries"] and gloss["source_lang"] == "en"
     assert req["glossary_id"] == "g-1"
     sent = req["text"][0]
-    assert "Boss" in sent and "<keep>Jefa</keep>" not in sent     # el término va tal cual: lo traduce el glosario
-    assert "<keep>Somnium</keep>" in sent                         # lo que no se traduce, sigue congelado
+    assert "Kaname" in sent and "<keep>Kanamé</keep>" not in sent   # el término va tal cual: lo traduce el glosario
+    assert "<keep>Somnium</keep>" in sent                          # lo que no se traduce, sigue congelado
+
+
+def test_a_title_used_as_a_name_goes_as_a_person_and_comes_back_with_its_article(tmp_path):
+    """"Boss" → "Jefa": por el glosario de DeepL salía "trabajas en Jefa" o "Jefae". Se manda como nombre de mujer
+    (la frase sale en femenino) y vuelve como "la Jefa" o "Jefa" según la frase."""
+    from a11y.glossary import Glossary, GlossaryView
+    from a11y.translate import TranslationService
+
+    d = _glossary_deepl()
+    g = Glossary(tmp_path / "g.sqlite")
+    g.set_term("somnium", "Boss", "Jefa")
+    svc = TranslationService(d, None, "en", "es", GlossaryView(g, "somnium"))
+    out = svc.translate(["Mr. Ryuki, you're working under Boss, right?", "Boss, have you been giving him time off?"])
+    assert all("glossary_id" not in b for b in d._session.bodies)   # sin glosario de DeepL
+    sent = d._session.bodies[-1]["text"]
+    assert "Lucinda" in sent[0] and "Boss" not in sent[0]
+    res = list(out.values())
+    assert "under la Jefa, right?" in res[0]
+    assert res[1] == "ES:Jefa, have you been giving him time off?"
+
+
+def test_title_placement_in_spanish():
+    from a11y.glossary.protect import fix_title_fallback, place_title
+
+    f = lambda t: place_title(t, "Lucinda", "Jefa", "f")
+    assert f("Ryuki, trabajas a las órdenes de Lucinda, ¿verdad?") == "Ryuki, trabajas a las órdenes de la Jefa, ¿verdad?"
+    assert f("Lucinda, ¿le has estado dando días libres?") == "Jefa, ¿le has estado dando días libres?"
+    assert f("Lucinda fue invitada aquí por Ma.") == "La Jefa fue invitada aquí por Ma."
+    assert f("¿Me recibes, Lucinda?") == "¿Me recibes, Jefa?"
+    assert f("Esa tal «Lucinda» te tiene en sus garras.") == "Esa tal «Jefa» te tiene en sus garras."
+    assert f("{Lucinda} está a mi lado.") == "La {Jefa} está a mi lado."
+    assert place_title("Vi a Reginald. Es de Reginald.", "Reginald", "Comandante", "m") == \
+        "Vi al Comandante. Es del Comandante."
+    assert fix_title_fallback("El jefe fue. Trabajas para el jefe. Jefe, ven.", "Jefa", "f") == \
+        "La Jefa fue. Trabajas para la Jefa. Jefa, ven."

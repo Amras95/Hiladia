@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+
 import logging
+import re
 import threading
 import time
 from collections import deque
@@ -17,6 +19,16 @@ FALLBACK_SECONDS = 180
 
 
 _SENT_END = ".!?…"
+
+
+def _follows_glossary(prot: TermProtector, src: str, tgt: str) -> bool:
+    """Una traducción guardada que no lleva la traducción fija de un término del glosario ("Jefa") es de antes
+    de ponerla o salió mal ("Jefae"): se vuelve a traducir."""
+    for term in prot.terms_in(src) if prot else ():
+        out = prot.terms.get(term)
+        if out and not re.search(rf"(?<!\w){re.escape(out)}(?!\w)", tgt, re.IGNORECASE):
+            return False
+    return True
 
 
 def implausible(src: str, tr: str) -> bool:
@@ -108,7 +120,9 @@ class TranslationService:
     def _protector(self) -> TermProtector:
         if self.glossary is None or self.translator.name == "none":
             return TermProtector({})
-        return self.glossary.protector()
+        prot = self.glossary.protector()
+        prot.tgt = self.tgt   # decide qué traducciones fijas son cargos ("Boss" → "Jefa")
+        return prot
 
     def _cache_key(self, text: str, prot: TermProtector) -> str:
         """La clave incluye los términos protegidos presentes: si el glosario cambia, se retraduce."""
@@ -137,9 +151,10 @@ class TranslationService:
         if self.book is None or not texts:
             return {}
         out = {}
+        prot = self._protector()
         for t in texts:
             e = self.book.lookup(t)
-            if e is not None and (e.mine or not implausible(t, e.tgt)):
+            if e is not None and (e.mine or (not implausible(t, e.tgt) and _follows_glossary(prot, t, e.tgt))):
                 out[t] = e.tgt
         self.stats.cache_hits += len(out)
         return out
@@ -248,11 +263,13 @@ class TranslationService:
     def _translate_with(self, engine: Translator, missing: list[str], store: bool = True) -> dict[str, str]:
         prot = self._protector()
         xml = bool(getattr(engine, "supports_xml_keep", False))
-        # traducciones fijas del jugador ("Boss" → "Jefa"): con un glosario de verdad (DeepL), el traductor las
-        # aplica con la gramática bien ("a las órdenes de la jefa"); si no, se "congelan" en la frase
-        fixed = {t: o for t, o in getattr(prot, "terms", {}).items() if o} if prot else {}
+        # traducciones fijas del jugador: con un glosario de verdad (DeepL) el traductor las aplica él mismo; si no,
+        # se "congelan" en la frase. Los cargos usados como nombre ("Boss" → "Jefa") no van al glosario de DeepL: los sustituye a lo bruto
+        # ("trabajas en Jefa", "Jefae"). Se mandan como nombre de persona y se pone el cargo con su artículo.
+        titles = prot.titles() if prot else {}
+        fixed = {t: o for t, o in getattr(prot, "terms", {}).items() if o and t not in titles} if prot else {}
         with_glossary = False
-        if fixed and hasattr(engine, "glossary_ready"):
+        if hasattr(engine, "glossary_ready"):   # (sin términos: quita el glosario que hubiera)
             try:
                 with_glossary = engine.glossary_ready(fixed, self.src, self.tgt)
             except Exception:
@@ -281,7 +298,7 @@ class TranslationService:
         if retry:
             log.info("Marcadores perdidos en %d textos; se traducen sin proteger", len(retry))
             self.stats.unprotected_fallback += len(retry)
-            pairs.update({t: o for t, o in zip(retry, self._call(engine, retry)) if o})
+            pairs.update({t: prot.fix_fallback(t, o) for t, o in zip(retry, self._call(engine, retry)) if o})
 
         self.stats.translated += len(pairs)
         self.stats.last_error = ""

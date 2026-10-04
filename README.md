@@ -274,8 +274,11 @@ tiempo a leer su traducción, la traducción se queda en una franja libre de la 
 que falte: **1 s + 0,3 s por palabra** (unas 200 palabras por minuto), entre 2,5 y 12 s. Si la frase se fue antes de
 traducirse, se traduce igual y sale ahí entera. Se puede quitar en *Ajustes → Apariencia*.
 
-**Traducciones fijas del glosario con DeepL** («Boss» → «Jefa»): se envían como glosario de DeepL, que ajusta la
-frase («a las órdenes de la jefa») en vez de meter la palabra tal cual («bajo Jefa»).
+**Cargos usados como nombre** («Boss» → «Jefa», «Captain» → «Capitana»): al traductor le llega como un nombre de
+persona del mismo género, así que la frase sale bien concordada («fue invitada»), y luego se pone el cargo con su
+artículo donde toca: «trabajas a las órdenes de la Jefa», «La Jefa fue invitada…», pero «Jefa, ¿me oyes?» o
+«¿Me recibes, Jefa?» cuando se le habla. Con masculino también contrae: «del Comandante», «al Comandante».
+El resto de traducciones fijas (nombres propios) van como glosario de DeepL.
 
 **Panel de subtítulos** (*Ajustes → Apariencia*): las últimas frases traducidas se quedan un rato más, quietas a la
 derecha, a la izquierda o abajo, para leerlas con calma aunque el juego vaya muy rápido.
