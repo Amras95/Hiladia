@@ -67,6 +67,7 @@ class TranslationService:
                  fast: Translator | None = None, fan=None):
         self.translator = translator
         self.fan = fan  # FanIndex: líneas de fan-traducciones activas (prioridad absoluta)
+        self.book = None  # TranslationBook: libro de traducciones del juego (lo ya traducido, con tus correcciones)
         self.fallback = fallback if fallback is not None and fallback.name != translator.name else None
         # Dos velocidades: "fast" (local) responde al instante y "translator" (la mejor) la sustituye
         # en segundo plano; la buena queda en caché para la próxima vez.
@@ -118,10 +119,32 @@ class TranslationService:
         self.stats.fan_hits += len(out)
         return out
 
+    def book_lookup(self, texts: list[str]) -> dict[str, str]:
+        """Del libro de traducciones del juego: lo que corregiste tú (siempre) y lo ya traducido otras veces
+        (aunque el OCR lo lea ahora con alguna letra distinta)."""
+        if self.book is None or not texts:
+            return {}
+        out = {}
+        for t in texts:
+            e = self.book.lookup(t)
+            if e is not None and (e.mine or not implausible(t, e.tgt)):
+                out[t] = e.tgt
+        self.stats.cache_hits += len(out)
+        return out
+
     def cached(self, texts: list[str]) -> dict[str, str]:
-        fan = self.fan_lookup(texts)
-        rest = [t for t in texts if t not in fan]
-        return {**fan, **self._cached(rest)}
+        mine = {}
+        if self.book is not None:
+            for t in texts:   # tus correcciones mandan sobre todo, incluso sobre una fan-traducción
+                e = self.book.lookup(t)
+                if e is not None and e.mine:
+                    mine[t] = e.tgt
+        rest = [t for t in texts if t not in mine]
+        fan = self.fan_lookup(rest)
+        rest = [t for t in rest if t not in fan]
+        book = self.book_lookup(rest)
+        rest = [t for t in rest if t not in book]
+        return {**mine, **fan, **book, **self._cached(rest)}
 
     def _cached(self, texts: list[str]) -> dict[str, str]:
         if self.cache is None or not texts:
@@ -250,6 +273,10 @@ class TranslationService:
 
         self.stats.translated += len(pairs)
         self.stats.last_error = ""
+        if self.book is not None and engine is self.translator and engine.name != "none":
+            for t, tr in pairs.items():   # al libro, solo lo del traductor principal (no la rápida provisional)
+                if t not in retry and not implausible(t, tr):
+                    self.book.add(t, tr)
         if store and self.cache is not None and engine.name != "none":
             self.cache.put_many(_cache_name(engine), self.src, self.tgt,
                                 {self._cache_key(t, prot): tr for t, tr in pairs.items() if t not in retry})

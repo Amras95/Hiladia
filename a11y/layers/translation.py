@@ -1682,6 +1682,11 @@ class TranslationPipeline:
             if self.glossary.version != self._glossary_version:
                 self._glossary_version = self.glossary.version
                 self._translations.clear()  # se retraduce con los términos protegidos (la caché sigue valiendo)
+        book = getattr(self.service, "book", None)
+        if book is not None and book.version != getattr(self, "_book_version", book.version):
+            self._translations.clear()   # has corregido el libro: se ponen tus traducciones
+        if book is not None:
+            self._book_version = book.version
         for k in keys:
             if k not in self._translations and is_key_name(plain_text(k)):
                 self._translations[k] = k   # el nombre de una tecla ("Space", "[Esc]"): ni se traduce ni se tapa
@@ -1806,6 +1811,7 @@ class TranslationPipeline:
             except Exception:
                 log.debug("Memoria de cinemáticas: fallo al aprender", exc_info=True)
         self._note_drawn(result.items, tnow)
+        self._book_images(result.items, frame)
         self._last_items = result.items
         result.drop = [k for k in self._take_dropped() if k not in {it.key for it in result.items}]
         self._debug_note(frame, result, changed, detected if changed else ())
@@ -1832,6 +1838,29 @@ class TranslationPipeline:
         result.debug_seq = rec.note(frame.image, (frame.left, frame.top), changed=changed, items=result.items,
                                     skipped=self._dbg_skip if changed else (), ocr=[(d[0], d[1]) for d in detected],
                                     status=status, extra=extra)
+
+    def _book_images(self, items: list, frame: Frame) -> None:
+        """Libro de traducciones: la imagen de cada frase (tal como salió en el juego) se guarda la primera vez
+        que se ve ya traducida; y el libro se guarda en disco de vez en cuando."""
+        book = getattr(self.service, "book", None)
+        if book is None:
+            return
+        try:
+            book.maybe_reload()
+            H, W = frame.image.shape[:2]
+            for it in items:
+                if not it.translation or it.live or it.stuck or it.provisional or it.translation == it.key:
+                    continue
+                if not book.needs_image(it.key):
+                    continue
+                x, y, w, h = it.rect
+                x0, y0 = max(0, int(x - frame.left) - 4), max(0, int(y - frame.top) - 4)
+                x1, y1 = min(W, int(x - frame.left + w) + 4), min(H, int(y - frame.top + h) + 4)
+                if x1 - x0 > 8 and y1 - y0 > 6:
+                    book.attach_image(it.key, frame.image[y0:y1, x0:x1].copy())
+            book.save()
+        except Exception:
+            log.debug("Libro de traducciones: fallo al guardar", exc_info=True)
 
     def _note_vanished(self, present: set) -> None:
         """Frases de diálogo que se han ido de la pantalla sin llegar a traducirse (cinemática muy rápida): se
@@ -2418,6 +2447,9 @@ class TranslationPipeline:
             self.community.close(2.0)  # último envío de lo traducido (sin esperar más de 2 s)
         self.grabber.close()
         self.service.close()
+        book = getattr(self.service, "book", None)
+        if book is not None:
+            book.save(force=True)
 
 
 # ---------------------------------------------------------------------- Qt

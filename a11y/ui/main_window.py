@@ -82,6 +82,7 @@ class MainWindow(QMainWindow):
         self.source: CaptureSource | None = None
         self.worker: PipelineWorker | None = None
         self._debug_rec = None   # DebugRecorder: grabación de depuración en marcha
+        self._book = None        # TranslationBook del juego en marcha (para la ventana del libro)
         self.overlay: OverlayBase | None = None
         self.overlay_hidden = False
         self._quitting = False
@@ -326,6 +327,8 @@ class MainWindow(QMainWindow):
                                 triggered=self.open_glossary))
         m_app.addAction(QAction("&Fan-traducciones…", self, shortcut=QKeySequence("Ctrl+F"),
                                 triggered=self.open_fan))
+        m_app.addAction(QAction("&Libro de traducciones del juego…", self, shortcut=QKeySequence("Ctrl+L"),
+                                triggered=self.open_book))
         m_app.addAction(QAction("Borrar lo &aprendido de este juego (cinemáticas y frases vistas)…", self,
                                 triggered=self.clear_cutscenes))
         m_app.addSeparator()
@@ -518,6 +521,13 @@ class MainWindow(QMainWindow):
             view.extra_terms = {**{ph: None for ph in title.phrases}, **fan_index.glossary}
             service = TranslationService(translator, cache, tcfg.source_lang, tcfg.target_lang, view, fallback, fast,
                                          fan=fan_index)
+            if gcfg.game:
+                from ..translate.book import TranslationBook
+
+                # libro de traducciones del juego: lo ya traducido (con su imagen) y tus correcciones
+                service.book = TranslationBook(app_data_dir() / "referencia", gcfg.game, tcfg.source_lang,
+                                               tcfg.target_lang)
+                self._book = service.book
             progress("Traduciendo")
             pipeline = TranslationPipeline(grabber, ocr, service, tcfg)
             if community is not None:
@@ -1214,6 +1224,20 @@ class MainWindow(QMainWindow):
             self.cfg.save()
             self._update_fan_label()
             self._restart_if_running()
+
+    def open_book(self) -> None:
+        """Lo traducido del juego (original, traducción e imagen): para revisarlo y corregirlo."""
+        from ..translate.book import TranslationBook
+        from .book_dialog import BookDialog
+
+        game = self.cfg.glossary.game
+        if not game:
+            self._warn("Primero elige el juego (Glosario del juego).")
+            return
+        t = self.cfg.translation
+        book = self._book if (self._book is not None and self.worker is not None) else \
+            TranslationBook(app_data_dir() / "referencia", game, t.source_lang, t.target_lang)
+        BookDialog(book, game, self).exec()
 
     def open_glossary(self) -> None:
         GlossaryDialog(self.glossary, self.cfg.glossary.game, self).exec()

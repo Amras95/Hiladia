@@ -132,6 +132,20 @@ pantalla completa, puedes escribir el nombre del juego en *Glosario del juego*.
     restaura. Si el traductor lo estropea, el texto se vuelve a traducir sin proteger, para no perderlo.
 - **La caché tiene en cuenta el glosario.** Cuando aprende un término, las frases que lo contienen se retraducen solas.
 
+### Libro de traducciones del juego
+
+Cada frase que se traduce con el traductor elegido (DeepL, una IA…) se apunta en el libro del juego, con la imagen
+de cómo salía en pantalla. Cuando vuelve a salir (aunque el OCR la lea con alguna letra distinta), se pone esa
+traducción al momento, sin volver a traducirla. Los trozos de frase («Ayer fui») se borran solos cuando está la
+frase entera («Ayer fui a mi casa»). La traducción rápida provisional nunca entra en el libro.
+
+- *Aplicación → Libro de traducciones del juego* (`Ctrl+L`): cada frase con su imagen, el original y la traducción.
+  Haz doble clic en una traducción para corregirla: **tus correcciones mandan siempre** (salen en verde), por
+  encima del traductor y de las fan-traducciones.
+- El libro es un archivo de texto en `%APPDATA%\AriadnaGuide\referencia\<juego>\traducciones_en-es.txt`
+  (original, traducción, estado y nombre de la imagen, separados por tabuladores) con las imágenes en `imagenes\`.
+  Puedes editarlo con cualquier editor; la app lo vuelve a leer sola.
+
 ### Fan-traducciones
 
 Son traducciones hechas por la comunidad. Si la app reconoce una de sus líneas, la muestra antes que cualquier
