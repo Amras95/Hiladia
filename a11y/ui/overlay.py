@@ -939,6 +939,13 @@ class InplaceOverlay(OverlayBase):
             # Nunca se corta la palabra ("Opcion|es"): si no cabe, el parche gana sitio hacia la izquierda
             # (hasta el texto anterior de la fila) y, si aún falta, sobresale por la derecha.
             width = int(max(width, fm.horizontalAdvance(text) + 6))
+            if (getattr(item, "role", "") != "dialogue" and len(text.split()) <= 3 and width > box.width()
+                    and st is not None and not getattr(st, "icon_rect", ())):
+                # botón o rótulo bajo un icono ("TOP MENU" -> "MENÚ PRINCIPAL"): la traducción, más larga, crece
+                # hacia los dos lados y queda centrada donde estaba el original (no se va hacia la izquierda)
+                grow = (width - box.width()) / 2
+                shift = min(grow, max(0.0, box.x() - left_limit))
+                box = QRectF(box.x() - shift, box.y(), box.width(), box.height())
             excess = box.x() + width - max(right_limit, box.right())
             if excess > 0:
                 shift = min(excess, max(0.0, box.x() - left_limit))

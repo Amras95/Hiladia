@@ -57,6 +57,29 @@ def _id(text: str) -> str:
     return hashlib.sha1(normalize_key(text).encode("utf-8")).hexdigest()[:16]
 
 
+def _garbled(text: str, lang: str = "en") -> float:
+    """Parte de palabras mal leídas por el OCR ("pbjects", "win)progresstory", "cu1prit"), de 0 a 1. Solo cuentan
+    las palabras en minúscula: los nombres propios ("Tearer", "Kaname") no son errores aunque no estén en el
+    diccionario."""
+    import re
+
+    from ..glossary.extract import word_frequency
+
+    words = [w.strip(".,;:!?…'\"«»()[]{}") for w in text.split()]
+    words = [w for w in words if w and w[:1].islower()]
+    if not words:
+        return 0.0
+    bad = 0
+    for w in words:
+        if re.search(r"\d", w) or re.search(r"\w[^\w'’-]+\w", w):
+            bad += 1
+            continue
+        f = word_frequency(w.lower(), lang)
+        if f is not None and f < 1.5:
+            bad += 1
+    return bad / len(words)
+
+
 def _clean(text: str) -> str:
     return " ".join(str(text).replace("\t", " ").split())
 
@@ -192,6 +215,7 @@ class TranslationBook:
             if hit is not None or len(k) < 10:
                 return hit
             best, best_r = None, FUZZY
+            bad = _garbled(text)
             b = len(k) // 8
             for bucket in (b - 1, b, b + 1):
                 for cand in self._buckets.get(bucket, ()):
@@ -201,8 +225,8 @@ class TranslationBook:
                     if m.real_quick_ratio() < best_r or m.quick_ratio() < best_r:
                         continue
                     r = m.ratio()
-                    if r >= best_r:
-                        best, best_r = cand, r
+                    if r >= best_r and (self.entries[cand].mine or _garbled(self.entries[cand].src) <= bad + 0.1):
+                        best, best_r = cand, r   # (no se usa una frase del libro peor leída que la de ahora)
             return self.entries.get(best) if best else None
 
     def add(self, src: str, tgt: str, status: str = "auto") -> bool:
@@ -211,6 +235,8 @@ class TranslationBook:
         k = normalize_key(src)
         if len(k) < 2 or not tgt or tgt == src:
             return False
+        if status != "tuya" and len(src.split()) >= 3 and _garbled(src) >= 0.25:
+            return False   # lectura mala del OCR ("Inspecting people and pbjects win)progre"): no va al libro
         with self._lock:
             old = self.entries.get(k)
             if old is not None and (old.mine and status != "tuya" or (old.tgt == tgt and old.status == status)):

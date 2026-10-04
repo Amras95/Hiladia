@@ -162,7 +162,8 @@ def _belongs(par: Paragraph, line: OcrLine) -> bool:
     prev0 = last.text.rstrip()
     # la frase sigue en la línea de abajo (lo de arriba no acaba en punto y esto empieza en minúscula): el color
     # medido puede cambiar por una palabra resaltada ("{talk} to them."), pero es la misma frase
-    goes_on = bool(prev0) and prev0[-1] not in ".!?…:" and line.text.lstrip()[:1].islower()
+    first = line.text.lstrip()[:1]
+    goes_on = bool(prev0) and prev0[-1] not in ".!?…:" and (first.islower() or first in "«\"“'(")
     if (not goes_on and last.fg is not None and line.fg is not None
             and _color_dist(last.fg, line.fg) > 90):
         return False  # letras de otro color: el nombre (dorado) encima de su frase (blanca)

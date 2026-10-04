@@ -264,3 +264,27 @@ def test_page_counter_is_not_a_date():
     assert not implausible("Meet me on 3/12 at the station, please.", "Nos vemos el 3 de diciembre en la estación.")
     assert implausible("Inspecting people and objects will progress the story.",
                        "Inspecting (los personajes y los objetos hacen avanzar la historia).")
+
+
+def test_second_line_starting_with_a_highlighted_term_stays_in_the_sentence():
+    white, yellow = (230, 230, 230), (240, 200, 40)
+    lines = [OcrLine("If you want to exit the game, you can go back to the title screen from", 660, 540, 900, 34,
+                     0.9, DARK, white),
+             OcrLine("«TOP MENU» located on the bottom left.", 680, 578, 520, 34, 0.9, DARK, yellow)]
+    assert len(group_lines(lines)) == 1
+
+
+def test_garbled_ocr_readings_do_not_poison_the_book(tmp_path):
+    from a11y.translate.book import TranslationBook
+
+    book = TranslationBook(tmp_path, "g")
+    assert not book.add("Inspecting people and pbjects win)progresstory", "Los Inspecting y los pbjects ganan")
+    book.add("Inspecting people and objects will progress the story.", "Examinar a personas y objetos hace avanzar.")
+    assert book.lookup("Inspecting people and objects will progress the story.").tgt.startswith("Examinar")
+
+
+def test_key_letter_before_an_option_is_not_translated():
+    from a11y.layers.translation import tidy_symbols
+
+    assert tidy_symbols("D wWhat was the question again...?") == "What was the question again...?"
+    assert tidy_symbols("X marks the spot.") == "X marks the spot."

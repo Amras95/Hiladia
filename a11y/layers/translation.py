@@ -22,6 +22,7 @@ from ..ocr.grouping import _is_label as is_label, fix_glued_words, new_sentence,
 from .langguess import already_in, foreign_script, unknown_ratio
 from .speech import is_dialogue
 from ..translate import TranslationError, TranslationService
+from ..translate.book import _garbled
 
 log = logging.getLogger(__name__)
 
@@ -828,7 +829,7 @@ def _unique_keys(items: list, slots: dict | None = None) -> list:
 
 _LEAD_SYMBOLS = re.compile(r"(^|\s)[+→←?×*•·>]+(?=\w)")
 _PAGE_GLUED = re.compile(r"(\d+/\d+)(?=[?+→×X*]*[A-Za-z])")
-_X_MARK = re.compile(r"(^|\s)\W?[X×]\W(?=\w)")
+_X_MARK = re.compile(r"(^|\s)[^\w\s]?[X×][^\w\s](?=\w)")
 
 
 def tidy_symbols(text: str) -> str:
@@ -838,7 +839,13 @@ def tidy_symbols(text: str) -> str:
     t = _X_MARK.sub(r"\1", t)
     t = _LEAD_SYMBOLS.sub(r"\1", t)
     t = _ICON_LETTER.sub(_drop_icon_letter, t)
+    t = _DOUBLE_INITIAL.sub("", t)       # "wWhat" -> "What"
+    t = _LEAD_ICON_KEY.sub("", t)        # "D What was the question again...?": la tecla del icono, fuera
     return " ".join(t.split())
+
+
+_LEAD_ICON_KEY = re.compile(r"^\{?[B-HJ-Z]\}?\s+(?=[A-Z][a-z]+\b.*[.!?…]$)")
+_DOUBLE_INITIAL = re.compile(r"(?<![\w])([a-z])(?=(?i:\1)[a-z]{2,})(?=[A-Z])")
 
 
 _ICON_LETTER = re.compile(r"(^|\s)([A-Z])(?=([A-Z][a-z]{2,})([A-Z][a-z]+)?)")
@@ -1843,6 +1850,8 @@ class TranslationPipeline:
                 continue
             if self._seen.get(k, 0) < self.cfg.stability_passes or self._cooldown.get(k, 0) > now or k in edge:
                 continue
+            if self._seen.get(k, 0) < 4 and len(k.split()) >= 4 and _garbled(plain_text(k)) >= 0.34:
+                continue   # lectura mala del OCR (texto animándose): se espera a leerla bien, no se traduce basura
             to_translate.append(k)
 
         if to_translate and now >= self._retry_after:
