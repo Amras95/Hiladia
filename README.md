@@ -272,7 +272,9 @@ entera sin poder ocultar el overlay, «Mostrar en streams»…) la captura ve ta
 **Frases que pasan demasiado rápido** (activado por defecto): si una frase de diálogo desaparece antes de que dé
 tiempo a leer su traducción, la traducción se queda en una franja libre de la pantalla (arriba si está libre) el tiempo
 que falte: **1 s + 0,3 s por palabra** (unas 200 palabras por minuto), entre 2,5 y 12 s. Si la frase se fue antes de
-traducirse, se traduce igual y sale ahí entera. Se puede quitar en *Ajustes → Apariencia*.
+traducirse, se traduce igual y sale ahí entera. Las opciones de los menús (cortas, sin punto final) y lo que sigue
+en pantalla no se repiten ahí. Se activa o desactiva con la casilla «Frases rápidas» de la ventana principal o con
+**Ctrl+Alt+F**.
 
 **Cargos usados como nombre** («Boss» → «Jefa», «Captain» → «Capitana»): al traductor le llega como un nombre de
 persona del mismo género, así que la frase sale bien concordada («fue invitada»), y luego se pone el cargo con su
@@ -306,10 +308,12 @@ cambio de pantalla. Si el aviso tapa parte de una frase del juego, se sigue usan
   traducciones (algunos juegos a pantalla completa), se reconocen y no se vuelven a traducir.
 - **Sin cambios a la vista:** con dos velocidades, la traducción rápida espera un momento (hasta 1 s) a la buena,
   para que no se vea cambiar una por otra.
-- **Traducción de golpe** (*Ajustes → Apariencia*, activada por defecto): la traducción aparece entera de una
-  vez, sin efecto de escritura y sin versiones provisionales que luego cambian. Espera hasta 2 s a la buena; la
-  primera vez que sale una frase puede verse en inglés ese momento, y las siguientes salen al instante desde el
-  libro de traducciones. La letra se elige una vez por frase y no se vuelve a aplicar mientras el texto sea el mismo.
+- **Traducción de golpe** (*Ajustes → Apariencia*, activada por defecto): la traducción, su letra y su fondo se
+  preparan sin verse y se ponen **una sola vez, todo a la vez**, cuando la traducción buena está lista. Mientras,
+  se ve el texto original del juego y, si la espera dura algo, «Traduciendo…» en la esquina superior derecha (se
+  puede quitar). Una vez puesta, ni el texto, ni la letra, ni el fondo vuelven a cambiar mientras la frase siga ahí,
+  aunque el OCR la lea con alguna letra distinta. La primera vez que sale una frase puede verse en inglés un
+  momento; las siguientes salen al instante desde el libro de traducciones.
 - **Traducciones de lecturas rotas:** si el OCR lee mal una frase y la traducción sale con palabras sin sentido
   («Los Inspecting y los pbjects…»), no se pone: se espera a una lectura limpia. Los contadores de página («1/3»)
   y las letras de icono de tecla delante de la frase («D: …») se dejan fuera de la traducción.

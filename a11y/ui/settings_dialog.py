@@ -25,6 +25,7 @@ HOTKEY_LABELS = {
     "toggle_original": "Mostrar / ocultar texto original",
     "save_snapshot": "Guardar captura con traducciones",
     "toggle_voice": "Activar / desactivar la lectura en voz alta",
+    "toggle_side": "Activar / desactivar las frases rápidas a un lado",
     "debug_record": "Grabar / parar la depuración",
     "debug_mark": "Marcar «aquí ha pasado algo raro» (mientras se graba la depuración)",
 }
@@ -423,9 +424,15 @@ class SettingsDialog(QDialog):
         f.addRow(self.smooth)
         self.instant = QCheckBox("Traducción de golpe (sin ir escribiéndose ni versiones provisionales que cambian)")
         self.instant.setChecked(getattr(o, "instant_text", True))
-        self.instant.setToolTip("Ver el texto generarse o cambiar molesta a algunas personas: así la traducción sale "
-                                "entera de una vez (a cambio, a veces tarda un poco más en aparecer).")
+        self.instant.setToolTip("Ver el texto generarse o cambiar molesta a algunas personas: la traducción, su letra "
+                                "y su fondo se preparan sin verse y se ponen una sola vez, todo a la vez. Mientras, "
+                                "se ve el texto original (a cambio, a veces tarda un poco más en aparecer).")
         f.addRow(self.instant)
+        self.hint = QCheckBox("Con «de golpe»: avisar con «Traduciendo…» en una esquina mientras llega la traducción")
+        self.hint.setChecked(getattr(o, "translating_hint", True))
+        self.hint.setEnabled(self.instant.isChecked())
+        self.instant.toggled.connect(self.hint.setEnabled)
+        f.addRow(self.hint)
         self.track_motion = QCheckBox("«Encima del texto»: mover la traducción si el texto se desplaza por la pantalla")
         self.track_motion.setChecked(o.track_motion)
         f.addRow(self.track_motion)
@@ -689,6 +696,7 @@ class SettingsDialog(QDialog):
         o.natural_background = self.natural_bg.isChecked()
         o.smooth = self.smooth.isChecked()
         o.instant_text = self.instant.isChecked()
+        o.translating_hint = self.hint.isChecked()
         o.show_in_streams = self.show_streams.isChecked()
         o.persist_seconds = self.persist.value()
         o.max_items = self.max_items.value()

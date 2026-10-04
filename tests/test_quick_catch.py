@@ -68,3 +68,24 @@ def test_pipeline_translates_a_line_that_left_before_being_translated(tmp_path):
     r = [p.step() for _ in range(3)]
     assert r[1].items[0].translation is None            # aún no se había traducido...
     assert r[2].late and r[2].late[0][:2] == (fast, "[es] " + fast)   # ... y se fue: se traduce igual
+
+
+def test_options_and_lines_still_on_screen_are_not_repeated_aside():
+    """Las opciones de un menú (cortas, sin punto) y lo que sigue en pantalla con otra lectura del OCR no se dejan
+    a un lado: solo las frases que de verdad se fueron demasiado rápido."""
+    from a11y.layers.translation import StepResult, TranslatedItem
+    from a11y.ui.subtitles import SubtitleLog
+
+    log = SubtitleLog("auto", 15, 4)
+
+    def it(key, tr):
+        return TranslatedItem(key, key, tr, (0, 0, 10, 10), role="dialogue")
+
+    opts = [it("Talk to Iris", "Hablar con Iris"), it("Where are you going now?", "¿Adónde vas ahora?")]
+    log.feed(StepResult(items=opts, source_rect=(0, 0, 1280, 720)))
+    # la siguiente lectura: la opción ya no está, y la frase sigue con una letra distinta en la clave
+    log.feed(StepResult(items=[it("Where are you goinq now?", "¿Adónde vas ahora?")],
+                        source_rect=(0, 0, 1280, 720)))
+    assert log.lines == []
+    log.feed(StepResult(items=[], source_rect=(0, 0, 1280, 720)))   # ahora sí se fue (rápido): a un lado, una vez
+    assert [ln.text for ln in log.lines] == ["¿Adónde vas ahora?"]

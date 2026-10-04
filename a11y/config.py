@@ -113,6 +113,7 @@ class CommunityConfig:
 @dataclass
 class OverlayConfig:
     mode: str = "panel"              # "panel" | "inplace"
+    translating_hint: bool = True    # con "de golpe": «Traduciendo…» en una esquina mientras llega la traducción
     instant_text: bool = True        # la traducción sale de golpe: sin ir escribiéndose ni versiones provisionales
     font_family: str = "Segoe UI"
     font_size: int = 18
@@ -145,6 +146,7 @@ class HotkeyConfig:
     toggle_original: str = "Ctrl+Alt+O"
     save_snapshot: str = "Ctrl+Alt+S"
     toggle_voice: str = "Ctrl+Alt+V"
+    toggle_side: str = "Ctrl+Alt+F"
     debug_record: str = "Ctrl+Alt+D"
     debug_mark: str = "Ctrl+Alt+M"
 

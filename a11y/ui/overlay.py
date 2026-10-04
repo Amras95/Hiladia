@@ -51,7 +51,13 @@ SMOOTH = [True]           # Ajustes → «Transiciones suaves» (lista para pode
 # La traducción sale de golpe (sin "escribirse" letra a letra ni enseñar la provisional mientras el juego escribe):
 # ver el texto generarse o cambiar molesta a algunas personas
 INSTANT = [True]
-INSTANT_WAIT = 2.0        # s: con "de golpe", lo que se espera a la traducción buena antes de poner la rápida
+# Con "de golpe" la traducción se prepara sin enseñarla (la buena, su letra y su fondo) y se pone UNA vez, todo a la
+# vez; mientras, se ve el texto original del juego y, en una esquina, «Traduciendo…».
+HOLD_MAX = 8.0            # s: como mucho se espera a la traducción buena; después, la rápida (mejor que nada)
+FONT_WAIT = 1.2           # s: como mucho se espera a saber la letra del juego para esa frase
+HINT_AFTER = 0.4          # s: «Traduciendo…» solo si la espera dura algo (si no, parpadearía)
+HINT_LINGER = 0.5         # s: y se quita un poco después de que deje de haber espera
+HINT_FORGET = 6.0         # s: un texto que lleva tanto sin traducción ya no cuenta como "traduciéndose"
 
 
 def _common_prefix(a: str, b: str) -> int:
@@ -80,6 +86,7 @@ class _Entry:
     pending: TranslatedItem | None = None  # traducción que espera su momento (texto escribiéndose)
     pending_due: float = 0.0
     missed: int = 0            # lecturas seguidas del OCR en las que no apareció
+    ready_at: float = 0.0      # "de golpe": cuándo se enseñó (0 = aún preparándose, no se ve)
 
     def __post_init__(self):
         self.confirmed = self.confirmed or self.last_seen
@@ -142,6 +149,10 @@ class OverlayBase(QWidget):
         # distinta; si se volviera a elegir en cada una, la traducción "tiembla" (cambia de fuente y tamaño)
         self._font_locks: dict[str, tuple] = {}
         self._last_tick = time.monotonic()
+        self._waiting: dict[str, float] = {}   # textos aún sin traducción -> desde cuándo
+        self._wait_since = 0.0                 # «Traduciendo…»: desde cuándo hay espera seguida
+        self._wait_last = 0.0                  # ... y la última vez que la hubo
+        self._hint_shown = False
 
     # ------------------------------------------------------------ native
     def showEvent(self, event):
@@ -221,6 +232,7 @@ class OverlayBase(QWidget):
             if k in self.entries:   # el pipeline sabe que ya no vale (aunque la imagen parezca quieta): fuera ya
                 self._fade_out(k, now)
         on_screen = {it.key for it in result.items}
+        self._note_waiting(result, now)
         for it in result.items:
             if INSTANT[0] and it.live:
                 it = replace(it, translation=None, live=False)   # la provisional de un texto a medio escribir: no
@@ -279,12 +291,27 @@ class OverlayBase(QWidget):
                     for k in olds:
                         self._fade_out(k, now)
                     continue
+                heir_key = heir.item.key
+                if INSTANT[0] and heir.ready_at and self._keep_heir(heir, it, now):
+                    on_screen.add(heir.item.key)
+                    for k in olds:
+                        if k != heir_key:
+                            self._fade_out(k, now)
+                    continue
             for k in olds:
                 if heir is not None and k == heir.item.key:
                     del self.entries[k]   # la nueva hereda su sitio: no hace falta desvanecerla
                 else:
                     self._fade_out(k, now)
-            self.entries[it.key] = self._new_entry(it, now, heir)
+            new = self._new_entry(it, now, heir)
+            if INSTANT[0] and heir is not None and heir.ready_at and not getattr(it, "provisional", False):
+                # la misma frase, más larga (el juego la sigue escribiendo): sin hueco ni fundido, y con la misma letra
+                new.ready_at = heir.ready_at
+                lock = self._font_locks.get(heir.item.key)
+                if lock is not None and heir.item.style is not None and it.style is not None \
+                        and heir.item.style.sig == it.style.sig:
+                    self._font_locks[it.key] = lock
+            self.entries[it.key] = new
         if result.changed and result.items is not None:
             # Lectura nueva del OCR: lo que ya no aparece (ni lo ve el rastreador) se quita enseguida
             for k, e in list(self.entries.items()):
@@ -353,9 +380,17 @@ class OverlayBase(QWidget):
 
     def _refresh(self, e: _Entry, it: TranslatedItem, now: float) -> None:
         old = e.item.style
-        if old is not None and it.style is not None and it.style is not old:
+        if INSTANT[0] and e.ready_at and old is not None:
+            # ya se ve: su aspecto (letra, colores, fondo) no se vuelve a tocar; las lecturas varían un poco y cada
+            # cambio se notaría
+            it = replace(it, style=old)
+            if not getattr(e.item, "provisional", False) and e.item.translation \
+                    and (it.translation or "") != e.item.translation:
+                it = replace(it, translation=e.item.translation)   # ni su texto: se puso una vez y se queda
+        elif old is not None and it.style is not None and it.style is not old:
             # la misma frase: misma letra, tamaño y color que la primera vez (las lecturas varían un poco)
-            it = replace(it, style=replace(it.style, line_h=old.line_h, sig=old.sig, fg=old.fg, lines=old.lines))
+            it = replace(it, style=replace(it.style, line_h=old.line_h, sig=old.sig, fg=old.fg, lines=old.lines,
+                                           bg=old.bg))
         tol = max(3.0, 0.12 * e.item.rect[3])
         if all(abs(a - b) <= tol for a, b in zip(e.item.rect, it.rect)):
             it = replace(it, rect=e.item.rect)   # el OCR mide el recuadro algo distinto cada vez: que no baile
@@ -363,7 +398,7 @@ class OverlayBase(QWidget):
             # el rastreador lo está moviendo y sabe dónde está AHORA; la lectura del OCR es de hace un momento.
             # (Si hace rato que no lo mueve, vale el OCR: el texto ya se paró donde lo ha leído.)
             it = replace(it, rect=e.item.rect)
-        if self._held(e, now) and not getattr(it, "provisional", False):
+        if not INSTANT[0] and self._held(e, now) and not getattr(it, "provisional", False):
             # llegó la buena mientras se esperaba: se pone esa directamente (la provisional no llegó a verse)
             e.first_seen = e.reveal_start = e.text_changed = now
             e.reveal_from = 0 if getattr(it, "role", "") == "dialogue" else len(it.translation or "")
@@ -373,11 +408,97 @@ class OverlayBase(QWidget):
             e.reveal_start = e.text_changed = now
         e.item, e.last_seen, e.confirmed, e.missed = it, now, now, 0
 
-    @staticmethod
-    def _held(e: _Entry, now: float) -> bool:
-        """¿Se está esperando a la traducción buena antes de enseñar la provisional? (así no se ve cambiar)"""
-        wait = INSTANT_WAIT if INSTANT[0] else PROVISIONAL_WAIT
-        return bool(getattr(e.item, "provisional", False)) and (SMOOTH[0] or INSTANT[0]) and now - e.first_seen < wait
+    def _held(self, e: _Entry, now: float) -> bool:
+        """¿Aún no se enseña? Sin "de golpe": se espera un poco a la traducción buena antes de la provisional. Con
+        "de golpe": hasta tenerlo todo listo (la buena y la letra del juego); entonces se pone de una vez."""
+        if INSTANT[0]:
+            if e.ready_at:
+                return False
+            age = now - e.first_seen
+            if getattr(e.item, "provisional", False) and age < HOLD_MAX:
+                return True
+            if age < FONT_WAIT and not self._font_known(e.item):
+                return True
+            e.ready_at = now
+            return False
+        return bool(getattr(e.item, "provisional", False)) and SMOOTH[0] and now - e.first_seen < PROVISIONAL_WAIT
+
+    def _font_known(self, item: TranslatedItem) -> bool:
+        """¿Se sabe ya con qué letra va? (o no hace falta: sin imitar la letra del juego)"""
+        st = item.style
+        if (st is None or not self.cfg.match_game_style or not getattr(self.cfg, "match_font", True)
+                or self.font_matcher is None or not getattr(st, "sig", "")):
+            return True
+        if item.key in self._font_locks:
+            return True
+        m = self.font_matcher
+        if st.sig in getattr(m, "matches", {}):
+            return True    # ya buscada (aunque no se encontrara ninguna parecida)
+        return m.get(st.sig, allow_any=getattr(item, "role", "") == "dialogue") is not None
+
+    def _keep_heir(self, heir: _Entry, it: TranslatedItem, now: float) -> bool:
+        """"De golpe": lo que ya se ve se queda tal cual si llega casi lo mismo. La misma frase leída con alguna
+        letra distinta conserva su traducción, letra y fondo; si la nueva es más larga pero aún sin la traducción
+        buena, se queda la de antes hasta que llegue (sin hueco ni versiones intermedias)."""
+        if getattr(heir.item, "provisional", False) or not heir.item.translation:
+            return False
+        grows = _grows(heir.item.key, it.key)
+        if grows and not getattr(it, "provisional", False):
+            return False   # frase más larga con su traducción buena: entrada nueva (sin hueco, ver arriba)
+        if not grows and not _similar(heir.item.key, it.key):
+            return False
+        old_key = heir.item.key
+        if grows:
+            heir.last_seen = now   # la de antes sigue un poco, hasta que llegue la buena de la frase entera
+            return True
+        del self.entries[old_key]
+        lock = self._font_locks.pop(old_key, None)
+        if lock is not None:
+            self._font_locks[it.key] = lock
+        tol = max(3.0, 0.12 * heir.item.rect[3])
+        rect = heir.item.rect if all(abs(a - b) <= tol for a, b in zip(heir.item.rect, it.rect)) else it.rect
+        heir.item = replace(it, translation=heir.item.translation, style=heir.item.style, rect=rect)
+        heir.last_seen = heir.confirmed = now
+        heir.missed = 0
+        self.entries[it.key] = heir
+        return True
+
+    # ------------------------------------------------- «Traduciendo…»
+    def _note_waiting(self, result: StepResult, now: float) -> None:
+        keys = set()
+        for it in result.items or ():
+            if (it.translation is None or (INSTANT[0] and it.live)) and not it.stuck:
+                keys.add(it.key)
+                self._waiting.setdefault(it.key, now)
+        for k in [k for k in self._waiting if k not in keys]:
+            del self._waiting[k]
+
+    def _hint_on(self, now: float) -> bool:
+        """¿Se enseña «Traduciendo…»? Hay frases esperando su traducción (o preparándose) desde hace un momento."""
+        if not (INSTANT[0] and getattr(self.cfg, "translating_hint", True)):
+            return False
+        waiting = any(now - t < HINT_FORGET for t in self._waiting.values()) or any(
+            not e.ready_at and now - e.first_seen < HOLD_MAX for e in self.entries.values())
+        if waiting:
+            if now - self._wait_last > HINT_LINGER:
+                self._wait_since = now
+            self._wait_last = now
+        return now - self._wait_last <= HINT_LINGER and self._wait_last - self._wait_since >= HINT_AFTER
+
+    def _paint_hint(self, p: QPainter) -> None:
+        font = QFont(self.cfg.font_family)
+        font.setPixelSize(13)
+        p.setFont(font)
+        text = "Traduciendo…"
+        fm = QFontMetrics(font)
+        w, h = fm.horizontalAdvance(text) + 20, fm.height() + 8
+        box = QRectF(self.width() - w - 12, 12, w, h)
+        p.setOpacity(1.0)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(14, 17, 22, 165))
+        p.drawRoundedRect(box, h / 2, h / 2)
+        p.setPen(QColor(230, 232, 236, 210))
+        p.drawText(box, Qt.AlignCenter, text)
 
     def _apply_pending(self, e: _Entry, now: float) -> None:
         it, e.pending = e.pending, None
@@ -461,7 +582,8 @@ class OverlayBase(QWidget):
         for k in [k for k, t in self._gone.items() if t < now]:
             del self._gone[k]
             self._gone_seen.pop(k, None)
-        if old:
+        hint = self._hint_on(now)
+        if old or hint != self._hint_shown:
             self.update()
 
     # ------------------------------------------------------------ animación
@@ -708,7 +830,9 @@ class InplaceOverlay(OverlayBase):
     def paintEvent(self, _event):
         now = time.monotonic()
         testing = now <= self._test_until
-        if not self.entries and not self._fading and not testing:
+        hint = self._hint_on(now)
+        self._hint_shown = hint
+        if not self.entries and not self._fading and not testing and not hint:
             return
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
@@ -718,9 +842,11 @@ class InplaceOverlay(OverlayBase):
         for e in self.entries.values():
             if self._held(e, now):
                 continue  # aún no: la buena está a punto de llegar
-            start = e.first_seen + ((INSTANT_WAIT if INSTANT[0] else PROVISIONAL_WAIT)
-                                    if getattr(e.item, "provisional", False) else 0.0)
-            alpha = min(1.0, (now - start) / FADE_IN) if SMOOTH[0] else 1.0
+            if INSTANT[0]:
+                alpha = 1.0   # de golpe: ya estaba todo preparado, aparece entera de una vez
+            else:
+                start = e.first_seen + (PROVISIONAL_WAIT if getattr(e.item, "provisional", False) else 0.0)
+                alpha = min(1.0, (now - start) / FADE_IN) if SMOOTH[0] else 1.0
             drawn.append((self._placed(e), alpha, e.visible_chars(now)))
         for e, t in self._fading:
             alpha = max(0.0, 1.0 - (now - t) / FADE_OUT)
@@ -757,6 +883,8 @@ class InplaceOverlay(OverlayBase):
             p.setOpacity(alpha)
             self._paint_item(p, it, dpr, min(right + [self.width() - 4.0]), max(left + [4.0]), chars)
         p.setOpacity(1.0)
+        if hint:
+            self._paint_hint(p)
         self._paint_test(p)
         p.end()
 

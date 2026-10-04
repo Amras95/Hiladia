@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QLocale, QObject, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QKeySequence, QPainter
-from PySide6.QtWidgets import (QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QMainWindow,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QMainWindow,
                                QMenu, QMessageBox, QPushButton, QScrollArea, QStatusBar, QSystemTrayIcon,
                                QVBoxLayout, QWidget)
 
@@ -241,6 +241,17 @@ class MainWindow(QMainWindow):
         self._sync_voice_combo()
         self.voice_combo.currentIndexChanged.connect(self._on_voice_combo)
         grid.addWidget(self.voice_combo, row, 1, 1, 2)
+        row += 1
+
+        grid.addWidget(_label("Frases rápidas:"), row, 0)
+        self.side_check = QCheckBox("Dejarlas a un lado el tiempo de leerlas")
+        self.side_check.setToolTip("Si una frase desaparece del juego antes de que dé tiempo a leer su traducción, se "
+                                   "queda un momento en una zona libre de la pantalla (las opciones de los menús no). "
+                                   "Atajo: " + self.cfg.hotkeys.toggle_side)
+        self.side_check.setAccessibleName("Frases rápidas a un lado")
+        self.side_check.setChecked(self._side_on())
+        self.side_check.toggled.connect(self._set_side)
+        grid.addWidget(self.side_check, row, 1, 1, 2)
         row += 1
 
         grid.addWidget(_label("Glosario del juego:"), row, 0)
@@ -874,6 +885,28 @@ class MainWindow(QMainWindow):
                 self.narrator.stop()
                 self.set_warning("voice", "")
 
+    def _side_on(self) -> bool:
+        o = self.cfg.overlay
+        return getattr(o, "subtitle_panel", "off") != "off" or bool(getattr(o, "quick_catch", True))
+
+    def _set_side(self, on: bool) -> None:
+        """Frases a un lado (las rápidas o el panel de subtítulos): sí / no."""
+        o = self.cfg.overlay
+        if on == self._side_on():
+            return
+        if on:
+            o.quick_catch = True
+        else:
+            o.quick_catch = False
+            o.subtitle_panel = "off"
+        self.cfg.save()
+        self._ensure_subtitles()
+        self.statusBar().showMessage("Frases rápidas a un lado: activadas" if on
+                                     else "Frases rápidas a un lado: desactivadas", 4000)
+
+    def toggle_side(self) -> None:
+        self.side_check.setChecked(not self.side_check.isChecked())
+
     def toggle_voice(self) -> None:
         self.cfg.voice.enabled = not self.cfg.voice.enabled
         self._sync_voice_combo()
@@ -1271,6 +1304,8 @@ class MainWindow(QMainWindow):
             self.save_snapshot()
         elif action == "toggle_voice":
             self.toggle_voice()
+        elif action == "toggle_side":
+            self.toggle_side()
         elif action == "debug_record":
             self.debug_btn.setChecked(not self.debug_btn.isChecked())
         elif action == "debug_mark":
@@ -1426,6 +1461,9 @@ class MainWindow(QMainWindow):
         if self.overlay:
             self.overlay.apply_style(self.cfg.overlay)
         self._sync_voice_combo()
+        self.side_check.blockSignals(True)
+        self.side_check.setChecked(self._side_on())   # (se puede haber cambiado en Ajustes)
+        self.side_check.blockSignals(False)
         if self.narrator is not None:
             self.narrator.cfg = self.cfg.voice
             self.narrator._voices = None  # por si se han instalado voces nuevas

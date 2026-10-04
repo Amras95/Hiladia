@@ -38,6 +38,21 @@ def _plain(text: str) -> str:
     return text.replace("{", "").replace("}", "")
 
 
+def _like(a: str, b: str) -> bool:
+    """¿Es la misma frase? (igual, o casi: el OCR la leyó con alguna letra distinta)"""
+    from difflib import SequenceMatcher
+
+    a, b = a.casefold().strip(), b.casefold().strip()
+    return a == b or SequenceMatcher(None, a, b).ratio() >= 0.8
+
+
+def _sentence_like(text: str) -> bool:
+    """Frase de diálogo y no una opción o botón ("Hablar con Iris", "Investigar"): las opciones siguen en
+    pantalla o vuelven a salir, no hace falta dejarlas a un lado."""
+    t = _plain(text).strip().rstrip("»\"”')")
+    return len(t.split()) >= 4 or t[-1:] in (".", "!", "?", "…")
+
+
 @dataclass
 class _Line:
     key: str
@@ -121,12 +136,16 @@ class SubtitleLog(QWidget):
                 self._shown[key] = _Shown(_plain(it.translation), getattr(it, "speaker", "") or "", now, now)
             else:
                 sh.text, sh.last = _plain(it.translation), now
+        # lo que sigue en pantalla (con cualquier lectura: el OCR cambia alguna letra y la clave cambia) no se repite
+        on_screen = [_plain(it.translation) for it in result.items if it.translation]
         for key, tr, speaker in getattr(result, "late", ()) or ():
-            self._add_auto(key, _plain(tr), speaker, 0.0, now)   # no llegó a verse: entera
+            if not any(_like(_plain(tr), t) for t in on_screen):
+                self._add_auto(key, _plain(tr), speaker, 0.0, now)   # no llegó a verse: entera
         if getattr(result, "changed", True):
             for key in [k for k in self._shown if k not in present]:
                 sh = self._shown.pop(key)
-                self._add_auto(key, sh.text, sh.speaker, now - sh.since, now)   # lo que llegó a verse
+                if not any(_like(sh.text, t) for t in on_screen):
+                    self._add_auto(key, sh.text, sh.speaker, now - sh.since, now)   # lo que llegó a verse
         if result.source_rect:
             band = self._free_band(result.source_rect)
             if band != getattr(self, "_band", None):
@@ -137,8 +156,8 @@ class SubtitleLog(QWidget):
 
     def _add_auto(self, key: str, text: str, speaker: str, seen: float, now: float) -> None:
         owed = reading_seconds(text) - seen
-        if owed < 0.8 or any(ln.key == key or ln.text == text for ln in self.lines):
-            return   # ya dio tiempo a leerla (o ya está aquí)
+        if owed < 0.8 or not _sentence_like(text) or any(ln.key == key or _like(ln.text, text) for ln in self.lines):
+            return   # ya dio tiempo a leerla, es una opción del menú (no una frase) o ya está aquí
         self.lines.append(_Line(key, speaker, text, now, now, until=now + max(2.0, owed)))
         self.lines = self.lines[-self.max_lines:]
 
