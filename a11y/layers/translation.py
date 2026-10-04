@@ -56,6 +56,10 @@ class TextStyle:
     track_tpl: object = field(default=None, compare=False, repr=False)
     # Colores (RGB) de los tramos {resaltados} de la frase: palabras clave en otro color
     highlights: list = field(default_factory=list, compare=False, repr=False)
+    # Texto girado (títulos, carteles en diagonal): ángulo en grados y tamaño real (largo, alto) de la línea en
+    # píxeles físicos, para dibujar la traducción en la misma dirección
+    angle: float = field(default=0.0, compare=False)
+    rot_size: tuple = field(default=(), compare=False, repr=False)
     # Letras de la frase entera (cinemática ya vista), a tamaño real: se borran ya aunque aún no hayan salido
     erase_mask: object = field(default=None, compare=False, repr=False)
 
@@ -207,6 +211,7 @@ class StepResult:
     upgrade_error: str = ""   # por qué no llega la traducción del traductor elegido (se ve la rápida)
     drop: list[str] = field(default_factory=list)  # traducciones que hay que quitar YA (aunque la imagen no cambie)
     debug_seq: int | None = None  # número de la imagen en la grabación de depuración (para ponerle el overlay)
+    grab_t: float = 0.0  # cuándo se capturó la imagen leída (time.monotonic): más nueva que un "ya no está"?
 
 
 # Números sueltos ("3 keys") cambian el sentido; un dígito dentro de una palabra ("Ga1lery") es ruido del OCR
@@ -662,8 +667,8 @@ KEY_NAMES = {"space", "spacebar", "enter", "return", "esc", "escape", "tab", "sh
              "backspace", "del", "delete", "ins", "insert", "home", "end", "pgup", "pgdn", "pageup", "pagedown",
              "lmb", "rmb", "mmb", "caps", "capslock", "win", "cmd"} | {f"f{i}" for i in range(1, 13)}
 _GLUED_KEY = re.compile(r"^(Space|Enter|Tab|Esc|Shift|Ctrl|Alt|Backspace|F1[0-2]|F[1-9])(?=[A-Z][a-z])")
-_WASD = re.compile(r"^(?=.*[l1|])[AWSDlI1|]{1,4}$")   # el icono de WASD leído como letras sueltas ("AlW", "Al")
-_WASD_PLAIN = {"W", "AW", "ASD", "WSD", "WASD", "AWSD"}
+_WASD = re.compile(r"^(?=.*[l1|])[AWSDawsdlI1|]{1,5}$")   # el icono de WASD leído como letras ("AlW", "AlsD")
+_WASD_PLAIN = {"W", "AW", "Aw", "ASD", "WSD", "WASD", "AWSD"}
 _ICON_MIX = re.compile(r"^[A-Z][a-z]?[A-Z][a-z]?$")   # "AlW", "AlSp", "AlS": mayúsculas y minúsculas sin sentido
 _REAL_SHORT = {"a", "i", "ok", "no", "go", "up", "on", "tv", "hp", "mp", "sp", "ex", "vs", "pc", "me", "my", "it",
                "is", "be", "do", "we", "us", "to", "of", "in", "or", "an", "so", "id"}
@@ -683,6 +688,10 @@ def _junk_token(tok: str) -> bool:
         return True
     if t.isdigit():
         return False                             # "Chapter 0": el número es parte del título
+    if len(t) <= 2 and not t.isalnum():
+        return True                              # "t-", "/l": trozos de un icono
+    if len(t) == 1 and t.islower() and t not in "ai":
+        return True                              # "p" suelto (el "Sp" de la tecla Espacio partido)
     if not any(c.isalpha() for c in t) or is_key_name(t):
         return True
     if len(t) <= 4 and (_WASD.match(t) or t in _WASD_PLAIN
@@ -752,6 +761,24 @@ _FILLER = {"the", "a", "an", "and", "or", "but", "of", "to", "in", "on", "at", "
            "i", "you", "he", "she", "we", "they", "me", "him", "her", "us", "them", "my", "your", "this", "that",
            "these", "those", "there", "here", "what", "when", "where", "who", "how", "just", "so", "not", "no",
            "yes", "oh", "if", "as", "up", "out", "again", "now", "then", "too", "very", "all", "show", "okay"}
+
+
+ROTATED_MIN = 4.0   # grados: menos que esto se dibuja recto
+
+
+def rotated_size(w: float, h: float, angle: float) -> tuple[float, float] | None:
+    """Largo y alto reales de una línea girada `angle` grados cuya caja recta mide w×h (lo que da el OCR)."""
+    import math
+
+    a = math.radians(abs(angle))
+    c, s = math.cos(a), math.sin(a)
+    d = c * c - s * s
+    if d < 0.25:    # casi a 45° o más: no se puede saber bien
+        return None
+    length, thick = (w * c - h * s) / d, (h * c - w * s) / d
+    if length <= 0 or thick <= 0:
+        return None
+    return float(length), float(thick)
 
 
 def _strip_word(tok: str) -> str:
@@ -1427,9 +1454,9 @@ class TranslationPipeline:
             for ln in lines:   # 《Options》 (comillas asiáticas en un juego en inglés): el traductor entiende «Options»
                 ln.text = ln.text.translate(_ASIAN_PUNCT)
                 ln.text = fix_glued_words(ln.text, self.cfg.source_lang)   # "pressthe" -> "press the"
+        lines = [part for ln in lines for part in split_hint_row(img, ln)]   # barras de controles: cada acción
         lines = join_inline_icons(img, lines)   # "Pulsa [Q] para…": la frase partida por el icono, entera
         lines = attach_edge_icons(img, lines)   # "…con [Q]," al final de la línea
-        lines = [part for ln in lines for part in split_hint_row(img, ln)]   # barras de controles: cada acción
         lines = [mark_highlights(img, ln) for ln in lines]   # palabras en otro color: {information}
         out = []
         self._dbg_skip = []
@@ -1498,6 +1525,11 @@ class TranslationPipeline:
                 style.icon_rect = (int(frame.left + ix / scale), int(frame.top + iy / scale),
                                    max(1, int(iw / scale)), max(1, int(ih / scale)))
             style.highlights = [c for line in par.lines for c in line.highlights]
+            if len(par.lines) == 1 and abs(par.lines[0].skew) >= ROTATED_MIN:
+                rot = rotated_size(pw / scale, ph / scale, par.lines[0].skew)
+                if rot is not None:
+                    style.angle, style.rot_size = float(par.lines[0].skew), rot
+                    style.line_h = rot[1]
             if inline:
                 style.inline_rects = [(int(frame.left + ix / scale), int(frame.top + iy / scale),
                                        max(1, int(iw / scale)), max(1, int(ih / scale))) for ix, iy, iw, ih in inline]
@@ -1530,6 +1562,7 @@ class TranslationPipeline:
             # El jugador está en otra ventana: no se lee la pantalla (sería esa otra ventana)
             self._last_items, self._last_small = [], None
             return StepResult(paused=True, status="En pausa: el juego no está en primer plano")
+        grab_t = time.monotonic()
         frame = self.grabber.grab()
         if frame is None:
             self._last_small = None
@@ -1575,6 +1608,7 @@ class TranslationPipeline:
                 # Cinemática ya vista: la frase que empieza a salir se reconoce por su recorte (sin esperar al OCR)
                 injected = self._cine_watch(frame, cine_small, covered)
                 if injected is not None:
+                    injected.grab_t = grab_t
                     self._dbg_skip = []
                     self._debug_note(frame, injected, True, extra="Reconocida por su recorte (cinemática ya vista)")
                     return injected
@@ -1590,11 +1624,11 @@ class TranslationPipeline:
             still = StepResult(learned=learned, live_note=self.live_note, items=list(self._last_items),
                                upgrade_error=self.service.upgrade_error, source_rect=frame.source_rect, changed=False,
                                requests=self.service.stats.requests, improving=self.service.pending_upgrades,
-                               drop=self._take_dropped())
+                               drop=self._take_dropped(), grab_t=grab_t)
             self._debug_note(frame, still, False)
             return still
 
-        result = StepResult(source_rect=frame.source_rect, changed=changed, live_note=self.live_note,
+        result = StepResult(source_rect=frame.source_rect, changed=changed, live_note=self.live_note, grab_t=grab_t,
                             capture_method=getattr(self.grabber, "using", ""),
                             frame_rect=(frame.left, frame.top, frame.image.shape[1], frame.image.shape[0]))
         if changed:
@@ -2072,12 +2106,18 @@ class TranslationPipeline:
     def _moved_from(self, key: str, rect, lines: int, present: set) -> str | None:
         x, y, w, h = rect
         digits = _NUMBERS.findall(key)
-        best, best_r = None, 0.8
+        best, best_r = None, 0.6
+        bad_new = unknown_ratio(plain_text(key), self.cfg.source_lang)
         for other, (orect, olines, _) in self._recent.items():
             if other in present or other not in self._translations or olines != lines:
                 continue
+            # ¿Esta lectura es claramente peor que la que ya se tradujo ahí? (ruido, letras animadas, texto girado:
+            # "A Sir ang Tal?" por "A Strange Tale"): entonces es el mismo texto mal leído, no uno nuevo
+            bad_old = unknown_ratio(plain_text(other), self.cfg.source_lang)
+            garbled = bad_new is not None and bad_old is not None and bad_new - bad_old >= 0.25
             ox, oy, ow, oh = orect
-            if not (abs(w - ow) <= 0.15 * max(w, ow) and abs(h - oh) <= 0.15 * max(h, oh)):
+            tol = 0.35 if garbled else 0.15
+            if not (abs(w - ow) <= tol * max(w, ow) and abs(h - oh) <= tol * max(h, oh)):
                 continue
             d = ((x - ox) ** 2 + (y - oy) ** 2) ** 0.5
             if d > 10 * max(h / max(1, lines), oh / max(1, olines)) + 2:
@@ -2086,10 +2126,10 @@ class TranslationPipeline:
                 continue
             # En el mismo sitio, solo si es casi igual (el OCR leyó alguna letra distinta: "demo" / "dem0") y no
             # es una frase que se está escribiendo (una empieza por la otra: eso es texto nuevo que crece).
-            need = 0.8 if d > 2 else 0.86
-            if d <= 2 and (other.startswith(key) or key.startswith(other)):
+            need = 0.6 if garbled else (0.8 if d > 2 else 0.86)
+            if d <= 2 and (other.startswith(key) or key.startswith(other)) and not garbled:
                 continue
-            m = SequenceMatcher(None, other, key)
+            m = SequenceMatcher(None, other.lower(), key.lower())
             if m.real_quick_ratio() < max(best_r, need) or m.quick_ratio() < max(best_r, need):
                 continue
             r = m.ratio()

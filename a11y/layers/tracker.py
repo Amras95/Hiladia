@@ -32,6 +32,11 @@ class _Target:
 
 TRACK_SCALE = 0.5  # el rastreador trabaja a media resolución (y las fotos de los textos, igual)
 GONE_FRAMES = 3  # fotogramas seguidos sin encontrar el texto para darlo por desaparecido (~0,1 s)
+ABSENT = 0.45    # parecido por debajo del cual el texto seguro que no está (entre esto y el umbral: no se sabe)
+MOVE_SURE = 0.8  # parecido mínimo para mover el parche (con fondos animados, el ruido "se parece" a medias)
+FLAKY_WINDOW = 3.0   # s: si el OCR vuelve a ver un texto así de poco después de darlo por desaparecido...
+FLAKY_FOR = 30.0     # ... durante este rato el rastreador no lo da por desaparecido (su aspecto cambia: botón
+                     # que se ilumina, fondo animado), solo el OCR
 
 
 class TextTracker:
@@ -42,6 +47,8 @@ class TextTracker:
         self.targets: dict[str, _Target] = {}
         self.gone: list[str] = []      # textos que acaban de desaparecer (en la última actualización)
         self.present: list[str] = []   # textos encontrados en su sitio en la última actualización
+        self._gone_at: dict[str, float] = {}     # clave -> cuándo se dio por desaparecida
+        self._flaky_until: dict[str, float] = {}  # clave -> hasta cuándo no se da por desaparecida
 
     def set_targets(self, items: list[tuple]) -> None:
         """Textos que hay que seguir (los que tienen traducción en pantalla), con la posición del OCR y, si la
@@ -56,8 +63,12 @@ class TextTracker:
             wanted[key] = (rect, entry[2] if len(entry) > 2 else None)
         for key in [k for k in self.targets if k not in wanted]:
             del self.targets[key]
+        now = time.monotonic()
         for key, (rect, tpl) in wanted.items():
             t = self.targets.get(key)
+            gone_at = self._gone_at.pop(key, None) if (t is None or t.gone_reported) else None
+            if gone_at is not None and now - gone_at <= FLAKY_WINDOW:
+                self._flaky_until[key] = now + FLAKY_FOR   # el OCR lo sigue viendo: no había desaparecido
             if tpl is not None and (tpl.ndim != 2 or float(tpl.std()) <= 8):
                 tpl = None
             if t is None:
@@ -111,14 +122,20 @@ class TextTracker:
                 _, score, _, loc = cv2.minMaxLoc(res)
                 if best is None or score > best[0]:
                     best = (score, x0 + loc[0], y0 + loc[1])
-            if best is None or best[0] < self.threshold:
+            if best is None or best[0] < ABSENT:
                 t.vel = (0.0, 0.0)
                 self._miss(t)
+                continue
+            if best[0] < self.threshold:
+                t.vel = (0.0, 0.0)   # no se sabe (fondo animado, brillo): ni se mueve ni se da por desaparecido
                 continue
             t.lost = 0
             self.present.append(t.key)
             nx, ny = int(round(best[1] / s)) + ox, int(round(best[2] / s)) + oy
             dx, dy = nx - x, ny - y
+            if best[0] < MOVE_SURE:
+                t.vel = (0.0, 0.0)   # está, pero no tan claro como para moverlo (el ruido se parece a medias)
+                continue
             if abs(dx) >= 2 or abs(dy) >= 2:
                 t.vel = (0.5 * vx + 0.5 * dx, 0.5 * vy + 0.5 * dy)
                 t.rect = (nx, ny, w, h)
@@ -139,8 +156,14 @@ class TextTracker:
         (se cerró el diálogo, pasó a la frase siguiente…) y la traducción tiene que irse ya."""
         t.lost += 1
         if t.lost >= GONE_FRAMES and not t.gone_reported:
+            if self._flaky_until.get(t.key, 0.0) > time.monotonic():
+                return   # su aspecto cambia sin que desaparezca: lo decide el OCR
             t.gone_reported = True
+            self._gone_at[t.key] = time.monotonic()
             self.gone.append(t.key)
+            if len(self._gone_at) > 200:
+                for k in list(self._gone_at)[:100]:
+                    del self._gone_at[k]
 
 
 try:

@@ -143,3 +143,20 @@ def test_deepl_translates_buttons_without_the_dialogue_as_context():
     dialogue, buttons = d._session.bodies[1], d._session.bodies[2]
     assert "context" in dialogue and dialogue["text"] == ["Inspecting people and objects will progress the story."]
     assert "context" not in buttons and buttons["text"] == ["Investigation"]
+
+
+def test_bad_cached_button_translations_are_asked_again(tmp_path):
+    from a11y.translate import TranslationCache, TranslationService
+    from a11y.translate.service import implausible
+
+    assert implausible("Check", "¡A ver!") and implausible("Move Camera", "/ l Mover cámara")
+    assert implausible("Investigation", "¿Quieres ver la guía? Investigación")
+    assert not implausible("Where am I...?", "¿Dónde estoy?") and not implausible("OK", "Aceptar")
+    d = DeepLTranslator("k:fx")
+    d._session = _Session()
+    cache = TranslationCache(tmp_path / "c.sqlite")
+    svc = TranslationService(d, cache, "en", "es")
+    from a11y.translate.service import _cache_name
+
+    cache.put_many(_cache_name(d), "en", "es", {"Check": "¡A ver!", "Options": "Opciones"})
+    assert svc.cached(["Check", "Options"]) == {"Options": "Opciones"}

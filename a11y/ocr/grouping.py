@@ -157,7 +157,12 @@ def _belongs(par: Paragraph, line: OcrLine) -> bool:
         return False  # tamaños de letra muy distintos -> elementos distintos
     if last.bg is not None and line.bg is not None and _color_dist(last.bg, line.bg) > 60:
         return False  # fondos distintos: p. ej. la placa del nombre y el cuadro de diálogo
-    if last.fg is not None and line.fg is not None and _color_dist(last.fg, line.fg) > 90:
+    prev0 = last.text.rstrip()
+    # la frase sigue en la línea de abajo (lo de arriba no acaba en punto y esto empieza en minúscula): el color
+    # medido puede cambiar por una palabra resaltada ("{talk} to them."), pero es la misma frase
+    goes_on = bool(prev0) and prev0[-1] not in ".!?…:" and line.text.lstrip()[:1].islower()
+    if (not goes_on and last.fg is not None and line.fg is not None
+            and _color_dist(last.fg, line.fg) > 90):
         return False  # letras de otro color: el nombre (dorado) encima de su frase (blanca)
     gap = line.y - (last.y + last.h)
     if not -0.35 * h <= gap <= 0.6 * h:

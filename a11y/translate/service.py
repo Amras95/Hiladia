@@ -16,6 +16,26 @@ log = logging.getLogger(__name__)
 FALLBACK_SECONDS = 180
 
 
+_SENT_END = ".!?…"
+
+
+def implausible(src: str, tr: str) -> bool:
+    """¿Traducción claramente mala de un botón o rótulo? ("Check" → "¡A ver!", "Space" → "¡Responde!",
+    "Investigation" → "¿Quieres ver la guía? Investigación", "Move Camera" → "/ l Mover cámara"): el traductor
+    mezcló el botón con la frase de al lado o con basura del OCR. Solo se juzgan textos cortos sin puntuación."""
+    import re
+
+    s, t = src.strip(), (tr or "").strip()
+    if not s or not t or len(s.split()) > 3 or s[-1] in _SENT_END:
+        return False
+    if any(c in t for c in "?¿!¡") and not any(c in s for c in "?¿!¡"):
+        return True
+    if len(t.split()) > 2 * len(s.split()) + 2:
+        return True
+    lead = re.match(r"^[^\w«\"'(\[{]+", t)
+    return bool(lead) and not re.match(r"^[^\w«\"'(\[{]+", s)
+
+
 def _cache_name(engine: Translator) -> str:
     """Nombre en la caché: cambia cuando un motor mejora, para no seguir mostrando sus traducciones viejas."""
     return getattr(engine, "cache_name", "") or engine.name  # tras un bloqueo, cuánto tiempo se usa el traductor de reserva
@@ -114,6 +134,9 @@ class TranslationService:
             if not pending:
                 break
             found = self.cache.get_many(_cache_name(engine), self.src, self.tgt, pending)
+            # las malas que se guardaron con versiones anteriores (botón mezclado con la frase de al lado): se piden
+            # otra vez
+            found = {k: v for k, v in found.items() if not implausible(keys[k], v)}
             result.update({keys[k]: v for k, v in found.items()})
             if engine is self.fast and found:
                 self._enqueue([keys[k] for k in found])  # solo había la rápida: pedir la buena

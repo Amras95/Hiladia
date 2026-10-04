@@ -170,3 +170,78 @@ def test_menu_labels_appear_at_once(monkeypatch):
     ov = _overlay(monkeypatch, clock)
     ov.update_result(StepResult(items=[_item("Options", "Opciones", (100, 100, 120, 30), role="")]))
     assert ov.entries["Options"].visible_chars(clock[0]) == len("Opciones")
+
+
+def test_newer_ocr_reading_brings_back_text_the_tracker_lost(monkeypatch):
+    """Menú animado: el botón se ilumina, el rastreador ya no reconoce su foto y lo da por perdido, pero el OCR
+    lo vuelve a leer en una imagen capturada DESPUÉS: la traducción vuelve (no se queda en inglés)."""
+    clock = [100.0]
+    ov = _overlay(monkeypatch, clock)
+    ov.update_result(StepResult(items=[_item("LOAD GAME", "CARGAR PARTIDA", role="")], grab_t=99.9))
+    clock[0] += 0.1
+    ov.apply_gone(["LOAD GAME"])
+    assert not ov.entries
+    ov.update_result(StepResult(items=[_item("LOAD GAME", "CARGAR PARTIDA", role="")], grab_t=99.95))
+    assert not ov.entries                     # imagen de antes del aviso: no vale
+    clock[0] += 0.2
+    ov.update_result(StepResult(items=[_item("LOAD GAME", "CARGAR PARTIDA", role="")], grab_t=clock[0] - 0.05))
+    assert "LOAD GAME" in ov.entries          # imagen nueva: sigue ahí
+
+
+def test_tracker_neither_moves_nor_drops_text_on_a_noisy_background():
+    from PIL import Image, ImageDraw
+
+    rng = np.random.default_rng(1)
+    img = Image.new("L", (800, 200), 200)
+    ImageDraw.Draw(img).text((100, 80), "A Strange Tale", fill=20)
+    base = np.array(img)
+    tr = TextTracker()
+    tr.set_targets([("k", (90, 70, 200, 40))])
+    tr.update(base, (0, 0))
+    lost = []
+    for _ in range(12):     # fondo lleno de líneas que cambian en cada fotograma
+        noisy = base.astype(np.int16) + rng.integers(-90, 90, base.shape)
+        moved = tr.update(np.clip(noisy, 0, 255).astype(np.uint8), (0, 0))
+        lost += tr.gone
+        assert "k" not in moved or abs(moved["k"][0] - 90) <= 4
+    assert not lost
+
+
+def test_tracker_stops_dropping_text_the_ocr_keeps_seeing():
+    from PIL import Image, ImageDraw
+
+    img = Image.new("L", (800, 200), 30)
+    ImageDraw.Draw(img).text((100, 80), "LOAD GAME", fill=240)
+    lit, dark = np.array(img), np.full((200, 800), 30, np.uint8)
+    tr = TextTracker()
+    tr.set_targets([("k", (90, 70, 200, 40))])
+    tr.update(lit, (0, 0))
+    for _ in range(3):
+        tr.update(dark, (0, 0))
+    assert tr.gone == ["k"]
+    tr.set_targets([("k", (90, 70, 200, 40))])   # pero el OCR lo vuelve a leer enseguida
+    tr.update(lit, (0, 0))
+    for _ in range(4):
+        tr.update(dark, (0, 0))
+        assert tr.gone == []                      # a partir de ahora lo decide el OCR
+
+
+def test_text_colour_is_readable_on_the_natural_background():
+    from PySide6.QtGui import QColor
+
+    from a11y.layers.translation import TextStyle
+
+    st = TextStyle((200, 200, 220), (20, 20, 20), 30)      # fondo medido claro, letras negras
+    st.plate = np.full((30, 200, 3), (90, 40, 20), np.uint8)  # pero el fondo de verdad es azul oscuro (BGR)
+    assert overlay_mod._readable_on_plate(QColor(20, 20, 20), st).lightnessF() > 0.9
+
+
+def test_rotated_title_size():
+    import math
+
+    from a11y.layers.translation import rotated_size
+
+    a = math.radians(30)
+    w, h = 300 * math.cos(a) + 30 * math.sin(a), 300 * math.sin(a) + 30 * math.cos(a)
+    length, thick = rotated_size(w, h, -30)
+    assert abs(length - 300) < 1 and abs(thick - 30) < 1

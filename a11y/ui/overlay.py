@@ -126,6 +126,7 @@ class OverlayBase(QWidget):
         self._expire.start()
         self._fading: list[tuple[_Entry, float]] = []   # parches que se están yendo
         self._gone: dict[str, float] = {}                # textos que el rastreador vio desaparecer
+        self._gone_seen: dict[str, float] = {}           # ... y cuándo lo vio
         self._anim = QTimer(self, interval=16, timeout=self._tick)  # ~60 fps solo mientras algo se anima
         self.font_matcher = None  # FontMatcher: fuente parecida a la del juego para cada estilo de texto
         self._match = None
@@ -228,7 +229,12 @@ class OverlayBase(QWidget):
             if _same_text(it.translation, it.original):
                 continue  # la traducción es igual ("No", "Fender"): no hace falta taparlo
             if self._gone.get(it.key, 0.0) > now:
-                continue  # el rastreador vio que ya no está: esta lectura del OCR es de antes
+                if getattr(result, "grab_t", 0.0) <= self._gone_seen.get(it.key, now):
+                    continue  # el rastreador vio que ya no está: esta lectura del OCR es de antes
+                # el OCR lo ha leído DESPUÉS de que el rastreador lo diera por perdido: sigue ahí (un botón que
+                # se ilumina, un fondo animado). Vuelve sin más.
+                self._gone.pop(it.key, None)
+                self._gone_seen.pop(it.key, None)
             e = self.entries.get(it.key)
             if e is not None:
                 self._refresh(e, it, now)
@@ -404,6 +410,7 @@ class OverlayBase(QWidget):
         for k in keys:
             if k in self.entries:
                 self._gone[k] = now + GONE_BLOCK
+                self._gone_seen[k] = now
                 self._fade_out(k, now)
         self.update()
 
@@ -419,6 +426,7 @@ class OverlayBase(QWidget):
             self._fade_out(k, now)
         for k in [k for k, t in self._gone.items() if t < now]:
             del self._gone[k]
+            self._gone_seen.pop(k, None)
         if old:
             self.update()
 
@@ -745,6 +753,8 @@ class InplaceOverlay(OverlayBase):
         bg = QColor(*st.bg)
         if _contrast(bg, fg) < 3.0:
             fg = QColor("white") if bg.lightnessF() < 0.5 else QColor("black")
+        if self._plate_for(item) is not None:
+            fg = _readable_on_plate(fg, st)
         px = max(11, int(st.line_h / dpr * 0.8))
         if getattr(self.cfg, "match_font", True) and self.font_matcher is not None:
             self._match = self.font_matcher.get(getattr(st, "sig", ""), allow_any=False)
@@ -859,6 +869,11 @@ class InplaceOverlay(OverlayBase):
             fg = QColor(self.cfg.text_color)
             start_px = max(11, int(self.cfg.font_size * 96 / 72))
 
+        if self._plate is not None and st is not None:
+            fg = _readable_on_plate(fg, st)
+        if st is not None and abs(getattr(st, "angle", 0.0)) >= 4.0 and getattr(st, "rot_size", ()):
+            self._paint_rotated(p, box, _plain(text), st, bg, fg, dpr)
+            return
         if st is not None and self.cfg.match_game_style and (
                 getattr(st, "inline_imgs", None) or (getattr(st, "highlights", None) and "{" in text)):
             self._paint_inline(p, box, text, st, start_px, bg, fg, right_limit, dpr)
@@ -909,6 +924,37 @@ class InplaceOverlay(OverlayBase):
             br = QFontMetrics(font).boundingRect(QRect(0, 0, width, 100000), Qt.TextWordWrap, text)
 
         self._draw_patch(p, box, width, br, px, font, text, bg, fg)
+
+    def _paint_rotated(self, p: QPainter, box: QRectF, text: str, st, bg: QColor, fg: QColor, dpr: float) -> None:
+        """Texto girado (un título en diagonal): la traducción va en la misma dirección y en el mismo sitio, con
+        la letra del alto de la del juego. El fondo: el del juego sin letras si lo hay; si no, una placa girada."""
+        length, thick = (v / dpr for v in st.rot_size)
+        px = max(9, int(thick * 0.8))
+        while px > 9 and QFontMetrics(self._font_px(px)).horizontalAdvance(text) > length * 1.15:
+            px -= 1
+        font = self._font_px(px)
+        width = max(length, QFontMetrics(font).horizontalAdvance(text) + 6)
+        plate = getattr(self, "_plate", None)
+        if plate is not None:
+            qimg, where, _busy = plate
+            p.drawImage(where, qimg)
+        p.save()
+        p.translate(box.center())
+        p.rotate(st.angle)
+        r = QRectF(-width / 2, -thick / 2, width, thick)
+        if plate is None:
+            p.setPen(Qt.NoPen)
+            p.setBrush(bg)
+            p.drawRoundedRect(r.adjusted(-4, -2, 4, 2), 4, 4)
+        p.setFont(font)
+        chars = getattr(self, "_chars", None)
+        shown = text if chars is None else text[:chars]
+        shadow = QColor(0, 0, 0, 150) if fg.lightnessF() > 0.5 else QColor(255, 255, 255, 110)
+        p.setPen(shadow)
+        p.drawText(r.translated(1, 1), Qt.AlignCenter | Qt.TextSingleLine, shown)
+        p.setPen(fg)
+        p.drawText(r, Qt.AlignCenter | Qt.TextSingleLine, shown)
+        p.restore()
 
     # ------------------------------------------------- iconos de tecla dentro de la frase
     @staticmethod
@@ -1166,6 +1212,23 @@ class InplaceOverlay(OverlayBase):
         return f
 
 
+
+
+def _readable_on_plate(fg: QColor, st) -> QColor:
+    """Con el fondo natural (el del juego sin letras) debajo, el color de las letras tiene que leerse sobre ESE
+    fondo, no sobre el color de fondo que se midió (en una barra semitransparente o con degradado, medir mal el
+    fondo dejaba letras negras sobre azul oscuro, invisibles)."""
+    plate = getattr(st, "plate", None)
+    if plate is None:
+        return fg
+    try:
+        b, g, r = (float(v) for v in plate.reshape(-1, plate.shape[-1])[:, :3].mean(axis=0))
+    except Exception:
+        return fg
+    under = QColor(int(r), int(g), int(b))
+    if _contrast(under, fg) >= 3.0:
+        return fg
+    return QColor("white") if under.lightnessF() < 0.55 else QColor("black")
 
 
 def _overlap(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:

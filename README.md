@@ -336,6 +336,17 @@ Activa *Ajustes → Apariencia → «Mostrar las traducciones en streams, grabac
 - Si capturas la pantalla entera con la app, solo funciona el modo panel (la app filtra su propio texto).
 - Si un juego no admite la captura de ventana, la app vuelve a ocultar las traducciones del stream y lo avisa.
 
+### Fondos animados, menús que se iluminan y texto girado
+
+- Si el OCR vuelve a leer un texto que ya está traducido, la traducción se queda en su sitio: no se vuelve a
+  traducir aunque el botón se ilumine, el fondo se mueva o una lectura salga peor («A Sir ang Tal?» por
+  «A Strange Tale»).
+- Con fondos con mucho ruido, el seguimiento rápido ya no mueve ni quita una traducción si no está seguro;
+  y si un texto que dio por desaparecido lo sigue viendo el OCR, deja de quitarlo (lo decide el OCR).
+- **Texto girado** (títulos en diagonal): la traducción se dibuja en la misma dirección.
+- Las letras siempre se leen sobre el fondo real (nada de letras negras sobre una barra oscura).
+- Las traducciones malas de botones guardadas con versiones anteriores («Check» → «¡A ver!») se piden otra vez.
+
 ### Grabar depuración (cuando algo falla en un juego)
 
 Con la traducción en marcha, pulsa **● Grabar depuración** (o `Ctrl+Alt+D`), juega el trozo que falla y vuelve a

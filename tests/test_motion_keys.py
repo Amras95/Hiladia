@@ -168,7 +168,8 @@ def test_moved_text_keeps_its_patch_instead_of_a_new_one(monkeypatch):
 
 
 def test_pipeline_reuses_the_translation_of_text_that_moved():
-    fake = types.SimpleNamespace(_recent={}, _translations={"Gameplay": "Jugabilidad"})
+    from a11y.config import TranslationConfig
+    fake = types.SimpleNamespace(_recent={}, _translations={"Gameplay": "Jugabilidad"}, cfg=TranslationConfig())
     fake._moved_from = types.MethodType(TranslationPipeline._moved_from, fake)
     now = tr_mod.time.monotonic()
     fake._recent["Gameplay"] = ((100, 200, 150, 34), 1, now)
