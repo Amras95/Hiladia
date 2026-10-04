@@ -687,6 +687,9 @@ _REAL_SHORT = {"a", "i", "ok", "no", "go", "up", "on", "tv", "hp", "mp", "sp", "
                "is", "be", "do", "we", "us", "to", "of", "in", "or", "an", "so", "id"}
 
 
+_ICON_DIGIT = re.compile(r"^[-–—/|\\lI]+[0-9][-–—/|\\lI]*$|^[0-9][-–—/|\\]+$")
+
+
 def is_key_name(text: str) -> bool:
     """¿Es solo el nombre de una tecla ("Space", "[Esc]", "Ctrl", "F1")? Eso no se traduce."""
     t = text.strip().strip("[]()<>").strip().lower()
@@ -699,8 +702,8 @@ def _junk_token(tok: str) -> bool:
     t = tok.strip()
     if not t:
         return True
-    if t.isdigit():
-        return False                             # "Chapter 0": el número es parte del título
+    if any(c.isdigit() for c in t) and not _ICON_DIGIT.match(t):
+        return False   # "Chapter 0", "[6 Years Ago]": los números son parte del texto (salvo "-1-", flechas de icono)
     if len(t) <= 2 and not t.isalnum():
         return True                              # "t-", "/l": trozos de un icono
     if len(t) == 1 and t.islower() and t not in "ai":
@@ -1601,6 +1604,8 @@ class TranslationPipeline:
                                 words.pop(0)
                             clean = " ".join(words)
                         pw, x = pw - (tstart - x), tstart
+                elif had_key and text.strip()[:1].isdigit():
+                    clean = text   # "6 Years Ago": sin icono de tecla a la vista, el número es parte del texto
                 elif had_key:
                     # la letra de la tecla está en la caja pero el icono no se distingue: se deja fuera del parche
                     removed = max(1, len(text) - len(clean))

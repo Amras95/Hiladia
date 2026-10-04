@@ -225,3 +225,28 @@ def test_translation_goes_at_once_when_its_place_changes_completely(tmp_path):
     r = [p.step() for _ in range(2)]
     assert r[0].items and r[0].items[0].translation
     assert "OPTIONS" in r[1].drop          # otra pantalla: fuera ya, sin esperar
+
+
+def test_numbers_are_kept_six_years_ago():
+    import numpy as np
+
+    from a11y.layers.translation import split_hint_row
+
+    img = np.zeros((1080, 1920, 3), np.uint8)
+    for t in ("Persons [6 Years Ago]", "6 Years Ago", "Chapter 0"):
+        assert [p.text for p in split_hint_row(img, OcrLine(t, 100, 100, 400, 40))] == [t]
+    # pero la flecha de un icono leída como "-1-" sigue sin ser texto
+    assert [p.text for p in split_hint_row(img, OcrLine("-1- Move Camera Space Check", 100, 990, 600, 40))] == \
+        ["Move Camera", "Check"]
+
+
+def test_pipeline_keeps_the_number_of_6_years_ago(tmp_path):
+    from a11y.config import TranslationConfig
+    from a11y.layers.translation import TranslationPipeline
+    from a11y.translate import TranslationCache, TranslationService
+    from tests.test_core import FakeGrabber, FakeOcr, FakeTranslator, line, noise
+
+    p = TranslationPipeline(FakeGrabber([noise(1)]), FakeOcr([[line("6 Years Ago", 10, 10, 220, 30)]]),
+                            TranslationService(FakeTranslator(), TranslationCache(tmp_path / "c.sqlite"), "en", "es"),
+                            TranslationConfig(ignore_dimmed=False, stability_passes=1))
+    assert p.step().items[0].key == "6 Years Ago"
