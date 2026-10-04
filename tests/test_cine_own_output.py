@@ -99,9 +99,11 @@ def test_the_backlog_keeps_the_last_image_of_each_moment_and_where_we_were_drawi
     mem.keep_frame(scene(LINES["B"], 0.5), fr, 10.6)
     mem.jobs.append({"run": ["x", "y"], "t0": 0.0, "t1": 20.0})
     job = mem.take_job()
-    assert [round(f[0], 1) for f in job["frames"]] == [10.2, 10.6]
-    assert job["frames"][0][3] == ((1, 2, 3, 4),) and job["frames"][1][3] == ()
-    img = cv2.imdecode(job["frames"][0][1], cv2.IMREAD_COLOR)
+    times = [round(f[0], 1) for f in job["frames"]]
+    assert 10.2 in times and 10.6 in times
+    full = job["frames"][times.index(10.2)]
+    assert full[3] == ((1, 2, 3, 4),) and job["frames"][times.index(10.6)][3] == ()
+    img = cv2.imdecode(full[1], cv2.IMREAD_COLOR)
     assert float(np.abs(img.astype(int) - scene(LINES["A"], 1.0).astype(int)).mean()) < 3
 
 
@@ -337,3 +339,117 @@ def test_a_clean_background_is_never_taken_from_where_our_translation_is_drawn(t
                            role="dialogue")
     p._attach_plates([other], dirty)
     assert other.style.plate is None                  # sin fondo limpio de antes: recuadro opaco, tapa entero
+
+
+def test_the_complete_sentence_is_kept_even_if_it_vanishes_right_away(tmp_path):
+    """Una frase que termina de escribirse y desaparece enseguida: la imagen con la frase COMPLETA se guarda (antes
+    se perdía si caía en el mismo tramo que la siguiente)."""
+    mem = CutsceneMemory(tmp_path, "fast2")
+    fr = (0, 0, W, H)
+    mem.keep_frame(scene(LINES["A"], 0.95), fr, 10.0)
+    mem.keep_frame(scene(LINES["A"]), fr, 10.05)       # completa...
+    mem.keep_frame(scene(""), fr, 10.12)               # ... y se va
+    mem.keep_frame(scene(LINES["B"], 0.2), fr, 10.2)
+    mem.keep_frame(scene(LINES["B"]), fr, 10.7)
+    mem.jobs.append({"run": ["x", "y"], "t0": 0.0, "t1": 20.0})
+    job = mem.take_job()
+    imgs = [cv2.imdecode(f[1], cv2.IMREAD_COLOR).astype(int) for f in job["frames"]]
+    assert any(float(np.abs(im - scene(LINES["A"]).astype(int)).mean()) < 2 for im in imgs)
+
+
+def test_half_written_sentences_are_replaced_by_the_complete_one(tmp_path):
+    """"Ayer fui" y "Ayer fui a mi casa": se borra la de a medias (y su recorte) y en la cinemática queda la completa.
+    Al repetirse, en cuanto empieza a salir se reconoce la completa."""
+    from pathlib import Path
+
+    from a11y.layers.cutscene import grows_into
+
+    assert grows_into("Why go this fa", "Why go this far?")
+    assert grows_into("Prosecutor's Building - 12th", "Prosecutor's Building - 12th Floor Hallway")
+    assert grows_into("Th-That rnay be tr", "Th-That may be true, but why...?")     # con un error del OCR
+    assert not grows_into("Nobody heard the shot", LINES["A"])
+    mem = CutsceneMemory(tmp_path, "half")
+    watch = Watch()
+    fr = (0, 0, W, H)
+    half = LINES["A"][:18]
+    # en directo la frase desapareció a medias (se grabó "The night of the m"); otra vez, entera
+    mem.observe([item(half, 1.0)], small(scene(LINES["A"], 18 / len(LINES["A"]))), fr, 1.5, watch)
+    mem.observe([item(LINES["B"], 3.0)], small(scene(LINES["B"])), fr, 3.5, watch)
+    mem.observe([item(LINES["C"], 5.0)], small(scene(LINES["C"])), fr, 5.5, watch)
+    mem.tick(30.0)
+    assert [mem.shots[s].key for s in mem.runs[0]] == [half, LINES["B"], LINES["C"]]
+    mem.observe([item(LINES["A"], 40.0)], small(scene(LINES["A"])), fr, 40.5, watch)
+    mem.observe([item(LINES["B"], 42.0)], small(scene(LINES["B"])), fr, 42.5, watch)
+    mem.tick(80.0)
+    keys = {s.key for s in mem.shots.values()}
+    assert half not in keys and LINES["A"] in keys                          # la de a medias, fuera
+    assert not (Path(tmp_path) / "half" / f"{shot_id(half)}.png").exists()   # también su recorte
+    assert all(mem.shots[s].key != half for r in mem.runs for s in r)
+    assert [mem.shots[s].key for s in mem.runs[0]] == [LINES["A"], LINES["B"], LINES["C"]]
+    # al repetirse: con las primeras letras se reconoce la COMPLETA (su traducción sale entera de golpe)
+    again = CutsceneMemory(tmp_path, "half")
+    hits = again.watch(small(scene(LINES["A"], 0.45)), fr, 200.0)
+    assert [h.key for h in hits] == [LINES["A"]]
+
+
+def test_memory_already_on_disk_is_cleaned_when_loaded(tmp_path):
+    mem = CutsceneMemory(tmp_path, "disk")
+    watch = Watch()
+    fr = (0, 0, W, H)
+    half = LINES["A"][:18]
+    mem.observe([item(half, 1.0)], small(scene(LINES["A"], 18 / len(LINES["A"]))), fr, 1.5, watch)
+    mem.observe([item(LINES["B"], 3.0)], small(scene(LINES["B"])), fr, 3.5, watch)
+    mem.tick(30.0)
+    # (una versión anterior guardaba también la completa por separado, en otra cinemática)
+    full = item(LINES["A"], 50.0)
+    mem._store(full, small(scene(LINES["A"])), fr)
+    mem.runs.append([shot_id(LINES["A"]), shot_id(LINES["C"])])
+    mem._dirty = True
+    mem.save(force=True)
+    again = CutsceneMemory(tmp_path, "disk")
+    assert half not in {s.key for s in again.shots.values()}
+    assert [again.shots[s].key for s in again.runs[0] if s in again.shots] == [LINES["A"], LINES["B"]]
+
+
+def test_two_lines_that_start_the_same_are_not_confused(tmp_path):
+    """"The night of the murder…" y "Then the lights went out.": con 2-3 letras son iguales. Gana la que coincide en
+    más letras y, si no, la que toca; la que ya salió entera no vuelve por coincidir solo su principio."""
+    mem = CutsceneMemory(tmp_path, "same")
+    watch = Watch()
+    fr = (0, 0, W, H)
+    mem.observe([item(LINES["A"], 1.0)], small(scene(LINES["A"])), fr, 1.5, watch)
+    mem.observe([item(LINES["C"], 3.0)], small(scene(LINES["C"])), fr, 3.5, watch)
+    mem.observe([item(LINES["B"], 5.0)], small(scene(LINES["B"])), fr, 5.5, watch)
+    mem.tick(30.0)
+    assert [mem.shots[s].key for s in mem.runs[0]] == [LINES["A"], LINES["C"], LINES["B"]]
+    assert [h.key for h in mem.watch(small(scene(LINES["A"])), fr, 100.0)] == [LINES["A"]]
+    for frac in (0.15, 0.3, 0.5, 0.8):
+        hits = mem.watch(small(scene(LINES["C"], frac)), fr, 101.0 + frac)
+        assert [h.key for h in hits] == [LINES["C"]], frac
+
+
+def test_the_recorder_keeps_images_without_waiting_for_the_ocr(tmp_path):
+    from a11y.capture import Frame
+
+    frames = [scene(LINES["A"], f) for f in (0.2, 0.4, 0.6, 0.8, 1.0)] + [scene("")] + [scene(LINES["B"], 0.3)]
+    t0 = time.monotonic()
+
+    class G:
+        def grab(self):
+            i = min(len(frames) - 1, int((time.monotonic() - t0) / 0.08))
+            return Frame(frames[i].copy(), 0, 0, (0, 0, W, H))
+
+        def close(self):
+            pass
+
+    p = _pipeline(tmp_path, False)
+    p.recorder_grabber = G
+    p.start_recorder()
+    assert p.recording()
+    time.sleep(0.8)              # el OCR no ha leído nada: la grabadora va por su cuenta
+    p.stop_recorder()
+    p.cutscenes.jobs.append({"run": ["x", "y"], "t0": 0.0, "t1": time.monotonic() + 1})
+    job = p.cutscenes.take_job()
+    imgs = [cv2.imdecode(f[1], cv2.IMREAD_COLOR).astype(int) for f in job["frames"]]
+    # entre ellas, la frase COMPLETA, aunque solo estuvo un momento antes de irse
+    assert any(float(np.abs(im - scene(LINES["A"]).astype(int)).mean()) < 2 for im in imgs)

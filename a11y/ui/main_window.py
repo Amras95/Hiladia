@@ -508,6 +508,8 @@ class MainWindow(QMainWindow):
 
                 pipeline.community = CommunityUploader(resolve=service.best_cached, **community)
             pipeline.make_plates = make_plates
+            # las cinemáticas se graban imagen a imagen con su propia captura (aparte del OCR, que tarda)
+            pipeline.recorder_grabber = lambda: Grabber(source, scfg.capture_method, scfg.region, wgc_interval_ms=33)
             pipeline.track_templates = ocfg.mode == "inplace" and (ocfg.track_motion or make_plates)
             pipeline.speech = speech
             pipeline.game_title = title

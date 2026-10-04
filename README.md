@@ -230,6 +230,16 @@ las imágenes del último minuto y medio. Cuando la pantalla se queda quieta, re
 (desde unos segundos antes de que empezara), lee todas sus frases y las traduce, así que la próxima vez salen
 todas al instante.
 
+**Se graba imagen a imagen y se queda solo la frase completa.** Mientras pasa (o puede estar pasando) una
+cinemática, la app guarda unas 15 imágenes por segundo con su propia captura, aparte de la lectura con OCR (que
+tarda unas décimas y, entre lectura y lectura, una frase que estaba completa solo un momento no se veía nunca
+entera). Siempre se guarda la imagen de justo antes de que una frase se vaya o cambie por otra: es la frase
+completa. Al repasar, las versiones a medio escribir de una frase («Ayer fui…») se juntan con la completa («Ayer
+fui a mi casa»): se borran (también su recorte) y en la cinemática queda solo la completa. Esto se hace también con
+lo que ya estaba grabado de versiones anteriores. La próxima vez, en cuanto la frase empieza a salir, sale **la
+traducción de la frase entera, de golpe**. Si dos frases empiezan igual («The night…», «Then the…»), se reconoce
+la que coincide en más letras y, si empatan, la que toca en la cinemática.
+
 **Lo que se graba es siempre el texto del juego.** En algunos juegos o modos de captura (captura de la pantalla
 entera sin poder ocultar el overlay, «Mostrar en streams»…) la captura ve también nuestra traducción. Entonces:
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import time
 from difflib import SequenceMatcher
 from dataclasses import dataclass, field
@@ -804,6 +805,9 @@ class TranslationPipeline:
         self.track_templates = False             # sacar la "foto" de cada texto para el rastreador
         self.cutscenes = None                    # CutsceneMemory: frases de cinemáticas ya vistas
         self.input_watch = None                  # InputWatcher: ¿ha pulsado el jugador algo?
+        self.recorder_grabber = None             # () -> Grabber propio para grabar las cinemáticas imagen a imagen
+        self._recorder: threading.Thread | None = None
+        self._rec_stop = threading.Event()
         self._cine_hits: dict = {}
         self._offline_job: dict | None = None     # cinemática que se está repasando
         self._offline_at = 0.0
@@ -868,7 +872,7 @@ class TranslationPipeline:
         grabar."""
         if not self._sees_self(now):
             return []
-        return [box for box, _aside, t in self._drawn_boxes.values() if now - t < self.DRAWN_LINGER]
+        return [box for box, _aside, t in list(self._drawn_boxes.values()) if now - t < self.DRAWN_LINGER]
 
     def _place_aside(self, items: list, frame: Frame, now: float) -> None:
         """Cinemática grabándose (las frases pasan solas) con una captura que ve nuestra traducción: si la pusiéramos
@@ -1009,7 +1013,7 @@ class TranslationPipeline:
         tapa en la imagen antes de leerla: si no, el OCR la juntaría con la frase del juego de debajo en un solo
         párrafo ("La noche del… The night of…") y no se grabaría bien ninguna de las dos."""
         now = time.monotonic()
-        boxes = [box for box, aside, t in self._drawn_boxes.values() if aside and now - t < self.DRAWN_LINGER]
+        boxes = [box for box, aside, t in list(self._drawn_boxes.values()) if aside and now - t < self.DRAWN_LINGER]
         if not boxes:
             return
         if not frame.image.flags.writeable:
@@ -1425,7 +1429,7 @@ class TranslationPipeline:
             covered = self._drawn_regions(now0)
             self.cutscenes.note_frame(cine_small, now0)
             self.cutscenes.tick(now0)
-            if changed:   # se guarda la imagen por si luego resulta ser una cinemática que hay que repasar
+            if changed and not self.recording():   # (si no la está guardando ya la grabadora, imagen a imagen)
                 self.cutscenes.keep_frame(frame.image, (frame.left, frame.top, frame.image.shape[1],
                                                         frame.image.shape[0]), now0, covered)
             if changed or self.cutscenes.armed(now0) or any(it.instant for it in self._last_items):
@@ -1680,12 +1684,15 @@ class TranslationPipeline:
         return False
 
     def _offline_finish(self, job: dict) -> None:
-        from .cutscene import BACKLOG_EVERY
+        from .cutscene import BACKLOG_BEFORE, BACKLOG_EVERY
+
+        from .cutscene import grows_into
 
         lines: list[dict] = []
         for t, k, rect, st, small, fr in sorted(job["found"], key=lambda f: f[0]):
             for ln in reversed(lines[-6:]):
-                same = (k.startswith(ln["key"]) or ln["key"].startswith(k)
+                # la misma frase, más (o menos) escrita: "Ayer fui" → "Ayer fui a mi casa" (con errores del OCR)
+                same = (k == ln["key"] or grows_into(ln["key"], k) or grows_into(k, ln["key"])
                         or SequenceMatcher(None, k, ln["key"]).ratio() >= 0.86)
                 if same and _rect_overlap(ln["rect"], rect) > 0.5 and t - ln["t_last"] <= 4.0:
                     if len(k) > len(ln["key"]):   # la misma frase, más escrita
@@ -1695,6 +1702,13 @@ class TranslationPipeline:
             else:
                 lines.append({"key": k, "rect": rect, "st": st, "small": small, "frame": fr, "t": t, "t_full": t,
                               "t_last": t})
+        # Lo de antes de que empezara (se repasan unos segundos antes por si la primera frase pasó muy deprisa) solo
+        # cuenta si sale donde salen las frases de la cinemática: no las pantallas de carga ni los menús de antes
+        start = job["t0"] + BACKLOG_BEFORE
+        areas = [self.cutscenes.shots[s].rect for s in job["run"] if s in self.cutscenes.shots]
+        if areas:
+            lines = [ln for ln in lines if ln["t"] >= start - 0.5
+                     or any(_rect_overlap(ln["rect"], a) > 0.5 for a in areas)]
         missing = [ln["key"] for ln in lines if ln["key"] not in self._translations]
         if missing:
             self._translations.update(self.service.cached(missing))
@@ -2043,7 +2057,75 @@ class TranslationPipeline:
             st.plate_alpha = alpha
         self._plates = keep
 
+    # ------------------------------------------------ grabadora de cinemáticas
+    REC_FAST = 1 / 15   # s entre imágenes mientras pasa (o puede estar pasando) una cinemática
+    REC_SLOW = 0.25     # ... y el resto del tiempo
+
+    def recording(self) -> bool:
+        return self._recorder is not None and self._recorder.is_alive()
+
+    def start_recorder(self) -> None:
+        """Las cinemáticas se graban IMAGEN A IMAGEN, aparte de la lectura con OCR (que tarda unas décimas: entre
+        lectura y lectura, una frase que estaba completa solo un momento no se veía nunca entera). Con su propia
+        captura y en su propio hilo; las imágenes se repasan después con calma."""
+        if self.cutscenes is None or self.recorder_grabber is None or self.recording():
+            return
+        self._rec_stop.clear()
+        self._recorder = threading.Thread(target=self._record_loop, name="cine-recorder", daemon=True)
+        self._recorder.start()
+
+    def stop_recorder(self) -> None:
+        self._rec_stop.set()
+        if self._recorder is not None:
+            self._recorder.join(timeout=2.0)
+        self._recorder = None
+
+    def _record_loop(self) -> None:
+        import cv2
+
+        try:
+            grabber = self.recorder_grabber()
+        except Exception:
+            log.warning("No se pudo iniciar la grabación de cinemáticas", exc_info=True)
+            return
+        prev = None
+        try:
+            while not self._rec_stop.is_set():
+                t0 = time.monotonic()
+                cine = self.cutscenes
+                fast = cine is not None and (cine.armed(t0) or cine.auto_running() or self._unattended(t0))
+                period = self.REC_FAST if fast else self.REC_SLOW
+                try:
+                    active = self.active_provider is None or self.active_provider()
+                    frame = grabber.grab() if active else None
+                    if frame is not None and cine is not None:
+                        if not frame.image.flags.writeable:
+                            frame.image = frame.image.copy()
+                        self._apply_mask(frame)
+                        self._mask_toasts(frame)
+                        self._mask_aside(frame)
+                        img = frame.image
+                        tiny = cv2.resize(cv2.cvtColor(np.ascontiguousarray(img[..., :3]), cv2.COLOR_BGR2GRAY),
+                                          (max(1, img.shape[1] // 8), max(1, img.shape[0] // 8)),
+                                          interpolation=cv2.INTER_AREA)
+                        if prev is None or prev.shape != tiny.shape or int(
+                                np.count_nonzero(cv2.absdiff(prev, tiny) > 8)) > 3:
+                            cine.keep_frame(img, (frame.left, frame.top, img.shape[1], img.shape[0]), t0,
+                                            self._drawn_regions(t0))
+                        prev = tiny
+                except Exception:
+                    log.debug("Grabación de cinemáticas: fallo en una imagen", exc_info=True)
+                rest = period - (time.monotonic() - t0)
+                if rest > 0:
+                    self._rec_stop.wait(rest)
+        finally:
+            try:
+                grabber.close()
+            except Exception:
+                pass
+
     def close(self) -> None:
+        self.stop_recorder()
         if self.cutscenes is not None:
             try:
                 self.cutscenes.close()
@@ -2090,6 +2172,7 @@ if Signal is not None:
                 self.pipeline.mask_provider = self.mask_provider
                 self.pipeline.active_provider = self.active_provider
                 self.pipeline.ocr.warmup()
+                self.pipeline.start_recorder()
             except Exception as exc:
                 log.exception("No se pudo iniciar la traducción")
                 self.failed.emit(str(exc))
