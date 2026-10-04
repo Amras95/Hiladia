@@ -64,7 +64,7 @@ def run(texts, monkeypatch, translator=None):
     tr = translator or Local()
     p = TranslationPipeline(Changing(), Script(texts), TranslationService(tr, None, "en", "es"),
                             TranslationConfig(stability_passes=2, ignore_dimmed=False, change_threshold=0.01))
-    ov = overlay_mod.InplaceOverlay(OverlayConfig())
+    ov = overlay_mod.InplaceOverlay(OverlayConfig(instant_text=False))
     ov.resize(1920, 1080)
     shown = []
     for _ in texts:

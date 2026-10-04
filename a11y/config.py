@@ -113,6 +113,7 @@ class CommunityConfig:
 @dataclass
 class OverlayConfig:
     mode: str = "panel"              # "panel" | "inplace"
+    instant_text: bool = True        # la traducción sale de golpe: sin ir escribiéndose ni versiones provisionales
     font_family: str = "Segoe UI"
     font_size: int = 18
     text_color: str = "#FFFFFF"

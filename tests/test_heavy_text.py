@@ -31,7 +31,7 @@ def test_text_already_in_spanish_is_recognised():
 def test_provisional_translation_waits_for_the_good_one(monkeypatch):
     clock = [100.0]
     monkeypatch.setattr(overlay_mod.time, "monotonic", lambda: clock[0])
-    ov = overlay_mod.InplaceOverlay(OverlayConfig(mode="inplace"))
+    ov = overlay_mod.InplaceOverlay(OverlayConfig(mode="inplace", instant_text=False))
     ov.resize(800, 600)
     quick = TranslatedItem("Hello there", "Hello there", "Hola ahí", (10, 10, 200, 30), role="", provisional=True)
     ov.update_result(StepResult(items=[quick]))

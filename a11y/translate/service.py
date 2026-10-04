@@ -30,6 +30,11 @@ def implausible(src: str, tr: str) -> bool:
         return False
     if "(" in t and "(" not in s:
         return True   # "Inspecting (los personajes y los objetos…)": el traductor se lió con las marcas
+    if len(t.split()) >= 3:
+        from .book import _garbled
+
+        if _garbled(t, "es") >= 0.25:
+            return True   # "Los Inspecting y los pbjects ganan)progresstory": traducción de una lectura rota
     if re.search(r"\b\d{1,2} de (enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|"
                  r"diciembre)\b", t) and re.search(r"\d+\s*/\s*\d+", s) and len(s.split()) <= 4:
         return True   # "3/12" (página 3 de 12) -> "3 de diciembre"

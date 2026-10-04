@@ -288,3 +288,28 @@ def test_key_letter_before_an_option_is_not_translated():
 
     assert tidy_symbols("D wWhat was the question again...?") == "What was the question again...?"
     assert tidy_symbols("X marks the spot.") == "X marks the spot."
+
+
+def test_counter_and_key_letter_are_left_out_of_the_translation(tmp_path):
+    from a11y.config import TranslationConfig
+    from a11y.layers.translation import TranslationPipeline
+    from a11y.translate import TranslationCache, TranslationService
+    from tests.test_core import FakeGrabber, FakeOcr, FakeTranslator, noise
+
+    lines = [OcrLine("3/12? Skip Page", 100, 100, 300, 30, 0.95),
+             OcrLine("{D} What was the question again...?", 100, 300, 480, 34, 0.95)]
+    p = TranslationPipeline(FakeGrabber([noise(1)]), FakeOcr([lines]),
+                            TranslationService(FakeTranslator(), TranslationCache(tmp_path / "c.sqlite"), "en", "es"),
+                            TranslationConfig(ignore_dimmed=False, stability_passes=1))
+    keys = {it.key: it for it in p.step().items}
+    assert "Skip Page" in keys and keys["Skip Page"].rect[0] > 200       # el contador se queda fuera del parche
+    assert "What was the question again...?" in keys
+
+
+def test_translation_of_a_broken_reading_is_rejected():
+    from a11y.translate.service import implausible
+
+    assert implausible("Inspecting people and objects will progress the story.",
+                       "Los Inspecting y los pbjects ganan)progresstory.")
+    assert not implausible("Inspecting people and objects will progress the story.",
+                           "Al examinar a personas y objetos, la historia avanza.")

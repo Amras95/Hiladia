@@ -92,6 +92,7 @@ def test_motion_is_smooth(monkeypatch):
 def test_translation_types_in_and_fades(monkeypatch):
     clock = [100.0]
     ov = _overlay(monkeypatch, clock)
+    monkeypatch.setattr(overlay_mod, "INSTANT", [False])   # (con "de golpe" no se escribe poco a poco)
     long_tr = "Combinado con su confesión, el pobre hombre estaba más que acabado."
     ov.update_result(StepResult(items=[_item("Combined with his confession", long_tr)]))
     e = ov.entries["Combined with his confession"]

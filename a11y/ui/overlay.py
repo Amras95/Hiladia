@@ -48,6 +48,10 @@ def _plain(text: str) -> str:
     """Sin las marcas de palabras resaltadas ({…})."""
     return text.replace("{", "").replace("}", "")
 SMOOTH = [True]           # Ajustes → «Transiciones suaves» (lista para poder cambiarlo en caliente)
+# La traducción sale de golpe (sin "escribirse" letra a letra ni enseñar la provisional mientras el juego escribe):
+# ver el texto generarse o cambiar molesta a algunas personas
+INSTANT = [True]
+INSTANT_WAIT = 2.0        # s: con "de golpe", lo que se espera a la traducción buena antes de poner la rápida
 
 
 def _common_prefix(a: str, b: str) -> int:
@@ -94,7 +98,7 @@ class _Entry:
             nxt = text.find(" ", cap)
             if 0 < cap < len(text) and text[cap - 1] != " " and nxt != -1:
                 cap = nxt  # sin cortar una palabra por la mitad
-        if not SMOOTH[0]:
+        if not SMOOTH[0] or INSTANT[0]:
             return cap
         rest = len(text) - self.reveal_from
         if rest <= 0:
@@ -110,6 +114,7 @@ class OverlayBase(QWidget):
         super().__init__(None, _FLAGS)
         self.cfg = cfg
         SMOOTH[0] = getattr(cfg, "smooth", True)
+        INSTANT[0] = getattr(cfg, "instant_text", True)
         self.persist = persist_seconds
         self.excluded: bool | None = None
         self.entries: dict[str, _Entry] = {}
@@ -217,6 +222,8 @@ class OverlayBase(QWidget):
                 self._fade_out(k, now)
         on_screen = {it.key for it in result.items}
         for it in result.items:
+            if INSTANT[0] and it.live:
+                it = replace(it, translation=None, live=False)   # la provisional de un texto a medio escribir: no
             if it.translation is None:
                 if it.stuck:
                     continue  # el traductor no supo traducirlo: no hay nada que esperar
@@ -369,7 +376,8 @@ class OverlayBase(QWidget):
     @staticmethod
     def _held(e: _Entry, now: float) -> bool:
         """¿Se está esperando a la traducción buena antes de enseñar la provisional? (así no se ve cambiar)"""
-        return bool(getattr(e.item, "provisional", False)) and SMOOTH[0] and now - e.first_seen < PROVISIONAL_WAIT
+        wait = INSTANT_WAIT if INSTANT[0] else PROVISIONAL_WAIT
+        return bool(getattr(e.item, "provisional", False)) and (SMOOTH[0] or INSTANT[0]) and now - e.first_seen < wait
 
     def _apply_pending(self, e: _Entry, now: float) -> None:
         it, e.pending = e.pending, None
@@ -502,6 +510,7 @@ class OverlayBase(QWidget):
     def apply_style(self, cfg: OverlayConfig) -> None:
         self.cfg = cfg
         SMOOTH[0] = getattr(cfg, "smooth", True)
+        INSTANT[0] = getattr(cfg, "instant_text", True)
         self.update()
 
     # ----------------------------------------------------------- helpers
@@ -709,7 +718,8 @@ class InplaceOverlay(OverlayBase):
         for e in self.entries.values():
             if self._held(e, now):
                 continue  # aún no: la buena está a punto de llegar
-            start = e.first_seen + (PROVISIONAL_WAIT if getattr(e.item, "provisional", False) else 0.0)
+            start = e.first_seen + ((INSTANT_WAIT if INSTANT[0] else PROVISIONAL_WAIT)
+                                    if getattr(e.item, "provisional", False) else 0.0)
             alpha = min(1.0, (now - start) / FADE_IN) if SMOOTH[0] else 1.0
             drawn.append((self._placed(e), alpha, e.visible_chars(now)))
         for e, t in self._fading:

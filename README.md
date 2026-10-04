@@ -303,6 +303,13 @@ cambio de pantalla. Si el aviso tapa parte de una frase del juego, se sigue usan
   traducciones (algunos juegos a pantalla completa), se reconocen y no se vuelven a traducir.
 - **Sin cambios a la vista:** con dos velocidades, la traducción rápida espera un momento (hasta 1 s) a la buena,
   para que no se vea cambiar una por otra.
+- **Traducción de golpe** (*Ajustes → Apariencia*, activada por defecto): la traducción aparece entera de una
+  vez, sin efecto de escritura y sin versiones provisionales que luego cambian. Espera hasta 2 s a la buena; la
+  primera vez que sale una frase puede verse en inglés ese momento, y las siguientes salen al instante desde el
+  libro de traducciones. La letra se elige una vez por frase y no se vuelve a aplicar mientras el texto sea el mismo.
+- **Traducciones de lecturas rotas:** si el OCR lee mal una frase y la traducción sale con palabras sin sentido
+  («Los Inspecting y los pbjects…»), no se pone: se espera a una lectura limpia. Los contadores de página («1/3»)
+  y las letras de icono de tecla delante de la frase («D: …») se dejan fuera de la traducción.
 
 ### Teclas y palabras de colores dentro de las frases
 

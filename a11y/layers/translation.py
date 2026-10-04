@@ -690,6 +690,7 @@ _REAL_SHORT = {"a", "i", "ok", "no", "go", "up", "on", "tv", "hp", "mp", "sp", "
 
 _ICON_DIGIT = re.compile(r"^[-–—/|\\lI]+[0-9][-–—/|\\lI]*$|^[0-9][-–—/|\\]+$")
 _COUNTER = re.compile(r"^\W*\d{1,3}\s*/\s*\d{1,3}\W*$")
+_LEAD_COUNTER_TXT = re.compile(r"^\W*\d{1,3}\s*/\s*\d{1,3}\W*\s+(?=[A-Z])")
 
 
 def is_key_name(text: str) -> bool:
@@ -1592,10 +1593,21 @@ class TranslationPipeline:
         for par in group_lines(lines, cjk=self.cjk) + [Paragraph([v], cjk=self.cjk) for v in verticals]:
             vertical = len(par.lines) == 1 and is_vertical(par.lines[0])
             text = par.text
+            # "{D} What was the question again...?": la letra del icono de la tecla, unida después a la frase
+            text = _LEAD_ICON_KEY.sub("", re.sub(r"^\{([B-HJ-Z])\}\s+", r"\1 ", text))
+            # "3/12? Skip Page": el contador de páginas delante del botón se queda como está (ni se traduce ni se
+            # tapa); solo se traduce el botón
+            lead_cut = 0.0
+            mc = _LEAD_COUNTER_TXT.match(text) if len(par.lines) == 1 else None
+            if mc:
+                lead_cut = len(mc.group(0)) / max(1, len(text))
+                text = text[len(mc.group(0)):]
             if not keep_paragraph(text, self.cfg.min_chars, self.cfg.ignore_numeric):
                 skip("corto", text, par.bbox)
                 continue
             x, y, pw, ph = par.bbox
+            if lead_cut:
+                x, pw = x + pw * lead_cut, pw * (1 - lead_cut)
             raw = (x, y, pw, ph)
             icon_box = None
             inline = [ic for line in par.lines for ic in line.icons]
