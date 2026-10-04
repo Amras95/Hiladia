@@ -120,3 +120,35 @@ def test_a_finished_sentence_is_not_taken_for_the_start_of_a_longer_remembered_o
     p._memory = LineMemory([merged])
     res = [p.step() for _ in range(3)][-1]
     assert res.items[0].translation == "[es] Where am I...?"
+
+
+def test_tutorial_buttons_read_the_same_every_time():
+    from a11y.layers.translation import tidy_symbols
+
+    for raw in ("12/3?X?SkipPage", "13/3+SkipPage", "12/3ESkipPage"):
+        assert fix_glued(tidy_symbols(raw)).endswith("Skip Page")
+    assert tidy_symbols("+Expand") == "Expand" and tidy_symbols("Is it 3/4?") == "Is it 3/4?"
+    assert fix_glued(tidy_symbols("AStrange Tale")) == "A Strange Tale"
+
+
+def fix_glued(t):
+    from a11y.ocr.grouping import fix_glued_words
+
+    return fix_glued_words(t)
+
+
+def test_the_same_button_twice_on_screen_gets_two_keys():
+    from a11y.layers.translation import DUP, TranslatedItem, _unique_keys
+
+    items = [TranslatedItem("Story", "Story", "Historia", (373, 616, 78, 45)),
+             TranslatedItem("Story", "Story", "Historia", (373, 318, 78, 43))]
+    _unique_keys(items)
+    assert sorted(i.key for i in items) == ["Story", f"Story{DUP}2"]
+    assert next(i for i in items if i.rect[1] == 318).key == "Story"     # el de arriba conserva la suya
+
+
+def test_highlighted_word_in_the_middle_does_not_split_the_sentence():
+    white, yellow = (230, 230, 230), (240, 200, 40)
+    lines = [OcrLine("By choosing", 1345, 450, 150, 30, 0.9, DARK, white),
+             OcrLine("«Look» , you can observe that person.", 1520, 450, 420, 30, 0.9, DARK, yellow)]
+    assert [p.text for p in group_lines(lines)] == ["By choosing «Look» , you can observe that person."]

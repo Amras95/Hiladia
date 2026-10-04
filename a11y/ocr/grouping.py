@@ -124,8 +124,10 @@ def merge_row_segments(lines: list[OcrLine], names: set[int] | None = None,
                     continue  # otra frase u otro rótulo ("…question again?" | "BIE-TV"), no una frase partida
                 if gap > 0.25 * h and _is_label(m.text) and _is_label(line.text):
                     continue  # botones en fila ("History", "Autoplay", "Options"), no una frase partida
-                if gap > 0.5 * h and m.fg is not None and line.fg is not None and _color_dist(m.fg, line.fg) > 70:
-                    continue  # otro color: el nombre de quien habla junto a su frase (historial)
+                if (gap > 0.5 * h and m.fg is not None and line.fg is not None and _color_dist(m.fg, line.fg) > 70
+                        and line.text.lstrip()[:1].isupper()):
+                    continue  # otro color: el nombre de quien habla junto a su frase (historial). Pero si lo de
+                    # después sigue la frase ("By choosing" + "«Look», you can…": una palabra resaltada), se une
                 target = m
                 break
         if target is None:

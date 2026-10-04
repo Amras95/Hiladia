@@ -680,7 +680,7 @@ KEY_NAMES = {"space", "spacebar", "enter", "return", "esc", "escape", "tab", "sh
              "backspace", "del", "delete", "ins", "insert", "home", "end", "pgup", "pgdn", "pageup", "pagedown",
              "lmb", "rmb", "mmb", "caps", "capslock", "win", "cmd"} | {f"f{i}" for i in range(1, 13)}
 _GLUED_KEY = re.compile(r"^(Space|Enter|Tab|Esc|Shift|Ctrl|Alt|Backspace|F1[0-2]|F[1-9])(?=[A-Z][a-z])")
-_WASD = re.compile(r"^(?=.*[l1|])[AWSDawsdlI1|]{1,5}$")   # el icono de WASD leído como letras ("AlW", "AlsD")
+_WASD = re.compile(r"^(?=.*[l1|i])[AWSDawsdlIi1|]{1,5}$")   # el icono de WASD leído como letras ("AlW", "AlsD")
 _WASD_PLAIN = {"W", "AW", "Aw", "ASD", "WSD", "WASD", "AWSD"}
 _ICON_MIX = re.compile(r"^[A-Z][a-z]?[A-Z][a-z]?$")   # "AlW", "AlSp", "AlS": mayúsculas y minúsculas sin sentido
 _REAL_SHORT = {"a", "i", "ok", "no", "go", "up", "on", "tv", "hp", "mp", "sp", "ex", "vs", "pc", "me", "my", "it",
@@ -774,6 +774,55 @@ _FILLER = {"the", "a", "an", "and", "or", "but", "of", "to", "in", "on", "at", "
            "i", "you", "he", "she", "we", "they", "me", "him", "her", "us", "them", "my", "your", "this", "that",
            "these", "those", "there", "here", "what", "when", "where", "who", "how", "just", "so", "not", "no",
            "yes", "oh", "if", "as", "up", "out", "again", "now", "then", "too", "very", "all", "show", "okay"}
+
+
+DUP = "\u2063"   # separador invisible: "Story" que sale dos veces en pantalla -> "Story", "Story\u20632"
+
+
+def _unique_keys(items: list) -> list:
+    """El mismo texto dos veces en pantalla ("Story / Easy / Standard" en dos filas de opciones): cada uno con su
+    propia clave, para que el overlay los ponga a los dos (con una sola clave, la traducción saltaba de uno al otro
+    y el otro se quedaba en inglés). Se numeran de arriba abajo para que cada uno conserve la suya."""
+    counts: dict[str, int] = {}
+    for it in sorted(items, key=lambda i: (i.rect[1], i.rect[0])):
+        n = counts.get(it.key, 0) + 1
+        counts[it.key] = n
+        if n > 1:
+            it.key = f"{it.key}{DUP}{n}"
+    return items
+
+
+_LEAD_SYMBOLS = re.compile(r"(^|\s)[+→←?×*•·>]+(?=\w)")
+_PAGE_GLUED = re.compile(r"(\d+/\d+)(?=[?+→×X*]*[A-Za-z])")
+_X_MARK = re.compile(r"(^|\s)\W?[X×]\W(?=\w)")
+
+
+def tidy_symbols(text: str) -> str:
+    """Símbolos de los iconos que el OCR pega a los botones ("+Expand", "→SkipPage", "12/3?X?SkipPage"): fuera,
+    para que el mismo botón se lea siempre igual (si no, cada lectura es "otro" texto sin traducir)."""
+    t = _PAGE_GLUED.sub(r"\1 ", text)
+    t = _X_MARK.sub(r"\1", t)
+    t = _LEAD_SYMBOLS.sub(r"\1", t)
+    t = _ICON_LETTER.sub(_drop_icon_letter, t)
+    return " ".join(t.split())
+
+
+_ICON_LETTER = re.compile(r"(^|\s)([A-Z])(?=([A-Z][a-z]{2,})([A-Z][a-z]+)?)")
+
+
+def _drop_icon_letter(m: re.Match) -> str:
+    """"ESkipPage" (la letra del icono de la tecla pegada al botón): fuera la letra, si lo que sigue es una
+    palabra corriente o varias pegadas ("SkipPage")."""
+    from ..glossary.extract import word_frequency
+
+    word, more = m.group(3), m.group(4)
+    f = word_frequency(word.lower())
+    if more or (f is not None and f >= 3.5):
+        whole = word_frequency((m.group(2) + word).lower())
+        if whole is None or whole < 2.0:
+            # "AStrange Tale": la "A" es una palabra (se separa); otra letra suelta es la del icono (fuera)
+            return m.group(1) + (m.group(2) + " " if m.group(2) in "AI" else "")
+    return m.group(0)
 
 
 ROTATED_MIN = 4.0   # grados: menos que esto se dibuja recto
@@ -1472,7 +1521,7 @@ class TranslationPipeline:
         if not self.cjk:
             for ln in lines:   # 《Options》 (comillas asiáticas en un juego en inglés): el traductor entiende «Options»
                 ln.text = ln.text.translate(_ASIAN_PUNCT)
-                ln.text = fix_glued_words(ln.text, self.cfg.source_lang)   # "pressthe" -> "press the"
+                ln.text = fix_glued_words(tidy_symbols(ln.text), self.cfg.source_lang)   # "pressthe" -> "press the"
         lines = [part for ln in lines for part in split_hint_row(img, ln)]   # barras de controles: cada acción
         lines = join_inline_icons(img, lines)   # "Pulsa [Q] para…": la frase partida por el icono, entera
         lines = attach_edge_icons(img, lines)   # "…con [Q]," al final de la línea
@@ -1780,7 +1829,7 @@ class TranslationPipeline:
         if self._cine_hits:
             # las frases de la cinemática reconocidas mandan: entera, en su sitio, sin que el OCR la cambie
             items = self._with_cine(items)
-        result.items = items
+        result.items = _unique_keys(items)
         self._place_aside(result.items, frame, now)
         if self.make_plates:
             self._attach_plates(result.items, frame)
@@ -1798,7 +1847,7 @@ class TranslationPipeline:
                 if not any(_rect_overlap(it.rect, b) > 0.8 for b in self._dialog_boxes):
                     self._dialog_boxes = (self._dialog_boxes + [tuple(it.rect)])[-12:]
         if self.community is not None:
-            self.community.note(it.key for it in result.items
+            self.community.note(it.key for it in result.items if DUP not in it.key
                                 if it.translation and not it.live and not it.stuck and it.translation != it.key
                                 and it.progress is None)
         tnow = time.monotonic()
@@ -1807,7 +1856,7 @@ class TranslationPipeline:
                 self._recent[it.key] = (it.rect, it.style.lines if it.style else 1, tnow)
         if self.cutscenes is not None and changed:
             try:  # se aprende de las frases que pasan solas (cinemáticas) para la próxima vez
-                self.cutscenes.observe(result.items, cine_small if cine_small is not None else self._cine_gray(frame),
+                self.cutscenes.observe([it for it in result.items if DUP not in it.key], cine_small if cine_small is not None else self._cine_gray(frame),
                                        result.frame_rect, tnow, self.input_watch, covered)
                 self.cutscenes.save()
             except Exception:
