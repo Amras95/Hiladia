@@ -239,10 +239,16 @@ if Signal is not None:
                             moved = tracker.update(gray, (frame.left, frame.top))
                             if moved and self.track_moves:
                                 self.moved.emit(moved)
-                            if has_plates:
-                                self._animate_plates(frame, tracker)
+                            # ¿la captura ve solo el juego? (WGC, o el overlay está oculto de las capturas)
                             can_vanish = getattr(grabber, "using", "") == "wgc" or bool(
                                 self.gone_allowed and self.gone_allowed())
+                            if has_plates and can_vanish:
+                                self._animate_plates(frame, tracker)
+                            elif self._animating:
+                                # si la captura ve nuestro parche, "rehacer el fondo" lo sacaría de nuestro propio
+                                # dibujo y, fotograma a fotograma, se emborronaría: vale el fondo limpio guardado
+                                self.plates.emit({k: None for k in self._animating})
+                                self._animating.clear()
                             if tracker.gone and can_vanish:
                                 self.gone.emit(list(tracker.gone))
                             frames += 1

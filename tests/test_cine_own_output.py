@@ -196,8 +196,18 @@ def test_while_recording_the_translation_goes_beside_the_english_when_the_captur
 
     frame = Frame(scene(LINES["A"]), 0, 0, (0, 0, W, H))
     st = TextStyle((20, 20, 24), (235, 235, 235), 34)
+    p = _pipeline(tmp_path, True)
+    it = TranslatedItem(LINES["A"], LINES["A"], SPANISH["A"], RECT, st, role="dialogue")
+    p._place_aside([it], frame, 1000.0)
+    assert it.aside is None                    # un aviso quieto sin pulsar nada no es una cinemática: encima
+    from a11y.fan.pack import normalize_key
+
+    p._grow_t[normalize_key(LINES["A"])] = 999.5  # pero una frase que se ha escrito sola, letra a letra, sí
+    p._place_aside([it], frame, 1000.0)
+    assert it.aside is not None
     for sees_us in (False, True):
         p = _pipeline(tmp_path, sees_us)
+        p.cutscenes._pending = {"auto": True, "started": 999.0}   # las frases están pasando solas
         it = TranslatedItem(LINES["A"], LINES["A"], SPANISH["A"], RECT, st, role="dialogue")
         p._place_aside([it], frame, 1000.0)
         if not sees_us:
@@ -302,3 +312,28 @@ def _ov(a, b):
     from a11y.layers.translation import _rect_overlap
 
     return _rect_overlap(a, b)
+
+
+def test_a_clean_background_is_never_taken_from_where_our_translation_is_drawn(tmp_path):
+    """Si la captura ve el overlay, el fondo limpio sacado de donde está nuestra traducción llevaría restos de ella
+    (y, repetido, se emborronaría): solo vale uno sacado antes, con la imagen limpia; si no lo hay, recuadro opaco."""
+    from a11y.capture import Frame
+
+    p = _pipeline(tmp_path, True)
+    st = TextStyle((36, 36, 36), (235, 235, 235), 34)
+    it = TranslatedItem(LINES["A"], LINES["A"], SPANISH["A"], RECT, st, role="dialogue")
+    clean = Frame(scene(LINES["A"]), 0, 0, (0, 0, W, H))
+    p._attach_plates([it], clean)                     # aún no hay nada nuestro dibujado: fondo limpio
+    assert st.plate is not None
+    good = st.plate.copy()
+    p._note_drawn([it], time.monotonic())             # ya está puesta y la captura la ve
+    p._attach_plates([], clean)                       # un momento sin ella (se quitó para mirar debajo)
+    st2 = TextStyle((36, 36, 36), (235, 235, 235), 34)
+    it2 = TranslatedItem(LINES["A"], LINES["A"], SPANISH["A"], RECT, st2, role="dialogue")
+    dirty = Frame(ours_over(LINES["A"], SPANISH["A"]), 0, 0, (0, 0, W, H))
+    p._attach_plates([it2], dirty)
+    assert st2.plate is not None and np.array_equal(st2.plate, good)   # el de antes, no uno sacado del español
+    other = TranslatedItem(LINES["B"], LINES["B"], SPANISH["B"], RECT, TextStyle((36, 36, 36), (235, 235, 235), 34),
+                           role="dialogue")
+    p._attach_plates([other], dirty)
+    assert other.style.plate is None                  # sin fondo limpio de antes: recuadro opaco, tapa entero

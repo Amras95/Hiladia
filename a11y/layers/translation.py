@@ -212,6 +212,7 @@ GROW_QUIET = 0.9   # s sin crecer para dar por terminada una frase que se estaba
 NEW_QUIET = 0.5    # s que tiene que llevar una frase nueva en pantalla (texto que pasa solo) antes de traducirla
 QUIET_INPUT = 2.5  # s sin pulsar nada: el texto que se escribe ahora no lo ha pedido el jugador (cinemática)
 LIVE_EVERY = 1.2   # s: como mucho una traducción provisional así de a menudo por frase que se escribe
+PLATE_KEEP = 30.0  # s que se guarda el fondo limpio de un texto que ha dejado de verse (por si vuelve)
 OWN_KEEP = 8.0     # s que se mantiene una traducción que la captura ve encima de su frase sin volver a ver la frase
 _NUMBERS = re.compile(r"(?<![^\W\d_])\d+(?![^\W\d_])")
 
@@ -876,13 +877,22 @@ class TranslationPipeline:
         pase la cinemática ya se pone encima, entera y sin esperar al inglés."""
         for it in items:
             it.aside = None
-        if self.cutscenes is None or not self._sees_self(now) or not self._unattended(now):
+        if self.cutscenes is None or not self._sees_self(now):
             return
+        from ..fan.pack import normalize_key
+
+        auto = self.cutscenes.auto_running()
+        unattended = self._unattended(now)
         top, bottom = frame.top, frame.top + frame.image.shape[0]
         taken = [it.rect for it in items]
         for it in items:
             if (not it.translation or it.translation == it.key or it.instant or it.stuck
                     or not (it.role == "dialogue" or is_dialogue(it.key, it.style.lines if it.style else 1))):
+                continue
+            # solo frases de cinemática: las que están pasando solas o la que se ha escrito sola, letra a letra, sin
+            # pulsar nada (un aviso o un menú quieto no se escribe solo: ahí la traducción va encima, como siempre)
+            typed = unattended and normalize_key(_MARKER.sub(" ", plain_text(it.key))) in self._grow_t
+            if not (auto or typed):
                 continue
             x, y, w, h = it.rect
             gap = max(6, int(h) // 4)
@@ -1959,7 +1969,12 @@ class TranslationPipeline:
         """Fondo del juego sin las letras originales, para pintar encima la traducción sin recuadro."""
         from .plate import busy, clean_plate
 
-        keep = {}
+        now = time.monotonic()
+        # Si la captura ve nuestras traducciones, en lo que está (o acaba de estar, mientras se desvanece) dibujado
+        # la imagen enseña NUESTRO fondo y nuestra letra: un fondo sacado de ahí llevaría restos de la traducción
+        # anterior y, repetido, se iría emborronando. Ahí solo vale un fondo sacado antes, con la imagen limpia.
+        dirty = self._drawn_regions(now)
+        keep = {k: v for k, v in self._plates.items() if len(v) > 5 and now - v[5] < PLATE_KEEP}
         for it in items:
             st = it.style
             if it.translation is None or st is None or it.aside:
@@ -1993,15 +2008,14 @@ class TranslationPipeline:
                 if any(im is None for im in st.inline_imgs):
                     st.inline_imgs = []
             cached = self._plates.get(it.key)
-            # Si la captura está viendo nuestras traducciones, un fondo sacado ahora llevaría la traducción
-            # anterior "fantasma": se sigue usando el de antes y no se sacan fondos nuevos encima de lo dibujado.
-            seen_self = time.monotonic() - self._overlay_in_capture < 3.0
-            if seen_self and cached is None and any(_rect_overlap(o.rect, region) > 0.2 for o in self._last_items
-                                                    if o.translation and o.translation != o.key):
+            seen_self = any(_rect_overlap(b, region) > 0.05 for b in dirty)
+            same = cached is not None and all(abs(a - b) <= (6 if seen_self else 3) for a, b in zip(cached[0], region))
+            if seen_self and not same:
+                # sin un fondo limpio de antes: la traducción va en su recuadro (opaco, tapa el original entero)
+                st.plate = st.plate_rect = st.plate_alpha = None
                 continue
-            if (cached is not None and all(abs(a - b) <= 3 for a, b in zip(cached[0], region))
-                    and (seen_self or _plate_still_valid(cached[1], cached[2], frame, cached[4]))):
-                _, plate, prect, bz, alpha = cached
+            if same and (seen_self or _plate_still_valid(cached[1], cached[2], frame, cached[4])):
+                _, plate, prect, bz, alpha = cached[:5]
             else:
                 local = (region[0] - frame.left, region[1] - frame.top, region[2], region[3])
                 erase = []
@@ -2024,7 +2038,7 @@ class TranslationPipeline:
                     continue
                 plate, (px, py, pw, ph), alpha = got
                 prect, bz = (px + frame.left, py + frame.top, pw, ph), busy(plate)
-            keep[it.key] = (region, plate, prect, bz, alpha)
+            keep[it.key] = (region, plate, prect, bz, alpha, now)
             st.plate, st.plate_rect, st.plate_anchor, st.plate_busy = plate, prect, it.rect[:2], bz
             st.plate_alpha = alpha
         self._plates = keep
