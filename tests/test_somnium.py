@@ -185,3 +185,43 @@ def test_each_copy_keeps_its_key_even_if_one_read_misses_the_other():
     b = [TranslatedItem("Standard", "Standard", "Estándar", low)]        # esta vez el OCR no vio la de arriba
     _unique_keys(b, slots)
     assert b[0].key == f"Standard{DUP}2"                                 # la de abajo sigue siendo la suya
+
+
+def test_giant_background_words_are_not_translated(tmp_path):
+    from a11y.config import TranslationConfig
+    from a11y.layers.translation import TranslationPipeline
+    from a11y.translate import TranslationCache, TranslationService
+    from tests.test_core import FakeGrabber, FakeOcr, FakeTranslator, noise
+
+    import numpy as np
+
+    big = np.random.default_rng(3).integers(0, 255, (1080, 1920, 3), dtype=np.uint8)
+    lines = [OcrLine("Investigation Squad", 100, 200, 900, 140, 0.95), OcrLine("Language", 800, 600, 160, 34, 0.95)]
+    from tests.test_core import FakeGrabber as G
+
+    p = TranslationPipeline(G([big, big.copy()]), FakeOcr([lines, lines]),
+                            TranslationService(FakeTranslator(), TranslationCache(tmp_path / "c.sqlite"), "en", "es"),
+                            TranslationConfig(ignore_dimmed=False, stability_passes=1, max_ocr_side=4000))
+    res = [p.step() for _ in range(2)][-1]
+    by = {it.key: it.translation for it in res.items}
+    assert by["Investigation Squad"] == "Investigation Squad"   # enorme: no se traduce
+    assert by["Language"] == "[es] Language"
+
+
+def test_translation_goes_at_once_when_its_place_changes_completely(tmp_path):
+    import numpy as np
+
+    from a11y.config import TranslationConfig
+    from a11y.layers.translation import TranslationPipeline
+    from a11y.translate import TranslationCache, TranslationService
+    from tests.test_core import FakeGrabber, FakeOcr, FakeTranslator
+
+    menu = np.full((360, 640, 3), 30, np.uint8)
+    other = np.full((360, 640, 3), 220, np.uint8)
+    ocr = FakeOcr([[OcrLine("OPTIONS", 300, 100, 120, 30, 0.95)], []])
+    p = TranslationPipeline(FakeGrabber([menu, other]), ocr,
+                            TranslationService(FakeTranslator(), TranslationCache(tmp_path / "c.sqlite"), "en", "es"),
+                            TranslationConfig(ignore_dimmed=False, stability_passes=1))
+    r = [p.step() for _ in range(2)]
+    assert r[0].items and r[0].items[0].translation
+    assert "OPTIONS" in r[1].drop          # otra pantalla: fuera ya, sin esperar

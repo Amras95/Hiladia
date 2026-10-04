@@ -901,6 +901,8 @@ class InplaceOverlay(OverlayBase):
             fg = QColor(self.cfg.text_color)
             start_px = max(11, int(self.cfg.font_size * 96 / 72))
 
+        # nunca letras gigantes (una lectura rara del tamaño taparía media pantalla un instante)
+        start_px = max(11, min(start_px, int(self.height() * 0.08) or start_px))
         if self._plate is not None and st is not None:
             fg = _readable_on_plate(fg, st)
         if st is not None and abs(getattr(st, "angle", 0.0)) >= 4.0 and getattr(st, "rot_size", ()):

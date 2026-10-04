@@ -1791,6 +1791,14 @@ class TranslationPipeline:
             for k in keys:
                 if k not in self._translations and self.game_title.matches(k):
                     self._translations[k] = k  # igual que el original: no se tapa ni se pide traducción
+        fh = max(1, frame.image.shape[0])
+        for k, (_, _, st) in zip(keys, detected):
+            # Letras enormes (más de ~9 % del alto de la pantalla) de pocas palabras: rótulos de fondo, decoración
+            # animada ("Wadjet System", "Investigation Squad" gigantes y apagados) o un logotipo. No se traducen:
+            # su traducción saldría también enorme y taparía media pantalla un instante.
+            if (k not in self._translations and st is not None and not getattr(st, "angle", 0.0)
+                    and st.line_h >= max(60.0, 0.085 * fh) and len(plain_text(k).split()) <= 4):
+                self._translations[k] = k
         heights = sorted(st.line_h for _, _, st in detected if st is not None)
         if len(heights) >= 3:
             median_h = heights[len(heights) // 4]  # el texto "normal" de la pantalla (menús, botones)
@@ -1906,6 +1914,8 @@ class TranslationPipeline:
                 log.debug("Memoria de cinemáticas: fallo al aprender", exc_info=True)
         self._note_drawn(result.items, tnow)
         self._book_images(result.items, frame)
+        if changed:
+            self._drop_replaced(prev_step, cur, frame, result.items)
         self._last_items = result.items
         result.drop = [k for k in self._take_dropped() if k not in {it.key for it in result.items}]
         self._debug_note(frame, result, changed, detected if changed else ())
@@ -1978,6 +1988,31 @@ class TranslationPipeline:
                 del st["first"][k]
             st["gone"] = {k: t for k, t in st["gone"].items() if now - t < 3.0}
         return events
+
+    def _drop_replaced(self, prev, cur, frame: Frame, items: list) -> None:
+        """Lo que estaba traducido y esta lectura ya no ve, si en su sitio la imagen ha cambiado del todo (otra
+        pantalla, el menú se cerró): su traducción se quita ya, sin esperar a otra lectura (si no, se quedaba un
+        momento flotando sobre la pantalla nueva)."""
+        if prev is None or cur is None or prev.shape != cur.shape or not self._last_items:
+            return
+        if self._sees_self(time.monotonic()):
+            return   # la captura ve nuestra traducción: lo que cambia ahí puede ser ella misma
+        present = {it.key for it in items}
+        fw = max(1, frame.image.shape[1])
+        sc = cur.shape[1] / fw
+        H, W = cur.shape[:2]
+        for it in self._last_items:
+            if it.key in present or not it.translation:
+                continue
+            x, y, w, h = it.rect
+            x0, y0 = max(0, int((x - frame.left) * sc)), max(0, int((y - frame.top) * sc))
+            x1, y1 = min(W, int((x - frame.left + w) * sc) + 1), min(H, int((y - frame.top + h) * sc) + 1)
+            if x1 - x0 < 2 or y1 - y0 < 2:
+                continue
+            a = prev[y0:y1, x0:x1].astype(np.int16)
+            b = cur[y0:y1, x0:x1].astype(np.int16)
+            if float(np.abs(a - b).mean()) > 40 and it.key not in self._dropped:
+                self._dropped.append(it.key)
 
     def _book_images(self, items: list, frame: Frame) -> None:
         """Libro de traducciones: la imagen de cada frase (tal como salió en el juego) se guarda la primera vez
