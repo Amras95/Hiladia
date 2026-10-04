@@ -779,16 +779,41 @@ _FILLER = {"the", "a", "an", "and", "or", "but", "of", "to", "in", "on", "at", "
 DUP = "\u2063"   # separador invisible: "Story" que sale dos veces en pantalla -> "Story", "Story\u20632"
 
 
-def _unique_keys(items: list) -> list:
+def _unique_keys(items: list, slots: dict | None = None) -> list:
     """El mismo texto dos veces en pantalla ("Story / Easy / Standard" en dos filas de opciones): cada uno con su
     propia clave, para que el overlay los ponga a los dos (con una sola clave, la traducción saltaba de uno al otro
-    y el otro se quedaba en inglés). Se numeran de arriba abajo para que cada uno conserve la suya."""
-    counts: dict[str, int] = {}
-    for it in sorted(items, key=lambda i: (i.rect[1], i.rect[0])):
-        n = counts.get(it.key, 0) + 1
-        counts[it.key] = n
-        if n > 1:
-            it.key = f"{it.key}{DUP}{n}"
+    y el otro se quedaba en inglés). Cada copia conserva su número aunque en una lectura falte la otra: se le da el
+    del sitio donde estaba (`slots` guarda dónde estaba cada una)."""
+    groups: dict[str, list] = {}
+    for it in items:
+        groups.setdefault(it.key, []).append(it)
+    for key, group in groups.items():
+        if slots is None:
+            group.sort(key=lambda i: (i.rect[1], i.rect[0]))
+            for n, it in enumerate(group[1:], 2):
+                it.key = f"{key}{DUP}{n}"
+            continue
+        prev = slots.get(key, [])
+        if len(group) == 1 and not prev:
+            continue
+        taken: dict[int, object] = {}
+        for it in sorted(group, key=lambda i: (i.rect[1], i.rect[0])):
+            best = min((j for j in range(len(prev)) if j not in taken),
+                       key=lambda j: abs(prev[j][0] - it.rect[0]) + abs(prev[j][1] - it.rect[1]), default=None)
+            if best is not None and abs(prev[best][0] - it.rect[0]) + abs(prev[best][1] - it.rect[1]) \
+                    > 3 * max(it.rect[3], 20):
+                best = None   # muy lejos de donde estaba cualquiera: es una copia nueva
+            if best is None:
+                best = len(prev)
+                prev.append(tuple(it.rect))
+            taken[best] = it
+            prev[best] = tuple(it.rect)
+            if best:
+                it.key = f"{key}{DUP}{best + 1}"
+        slots[key] = prev[:6]
+    if slots is not None and len(slots) > 300:
+        for k in list(slots)[:150]:
+            del slots[k]
     return items
 
 
@@ -826,6 +851,13 @@ def _drop_icon_letter(m: re.Match) -> str:
 
 
 ROTATED_MIN = 4.0   # grados: menos que esto se dibuja recto
+
+
+def is_vertical(line) -> bool:
+    """¿Texto en vertical (el lomo de un libro)? Caja mucho más alta que ancha con varias letras: una palabra
+    normal es siempre más ancha que alta."""
+    letters = sum(c.isalpha() for c in line.text)
+    return letters >= 3 and line.h >= 1.8 * line.w and line.h >= 30
 _FINISHED = re.compile(r"[.!?…][\"'”»)]*$")
 
 
@@ -1054,6 +1086,7 @@ class TranslationPipeline:
         self._late: dict[str, tuple] = {}         # frase que se fue sin traducir -> (personaje, cuándo se fue)
         self._dbg_skip: list[tuple] = []         # (texto, rect, motivo) descartado en esta lectura
         self._dbg_events: list[tuple] = []       # cosas raras detectadas aún sin apuntar
+        self._dup_slots: dict[str, list] = {}     # texto repetido en pantalla -> dónde estaba cada copia
         self._dbg_state = {"first": {}, "shown": {}, "gone": {}}
 
     # --------------------------------------------------------------- helpers
@@ -1522,6 +1555,9 @@ class TranslationPipeline:
             for ln in lines:   # 《Options》 (comillas asiáticas en un juego en inglés): el traductor entiende «Options»
                 ln.text = ln.text.translate(_ASIAN_PUNCT)
                 ln.text = fix_glued_words(tidy_symbols(ln.text), self.cfg.source_lang)   # "pressthe" -> "press the"
+        # texto vertical (el lomo de un libro, un cartel en columna): va aparte, cada uno es un texto
+        verticals = [ln for ln in lines if is_vertical(ln)]
+        lines = [ln for ln in lines if not is_vertical(ln)]
         lines = [part for ln in lines for part in split_hint_row(img, ln)]   # barras de controles: cada acción
         lines = join_inline_icons(img, lines)   # "Pulsa [Q] para…": la frase partida por el icono, entera
         lines = attach_edge_icons(img, lines)   # "…con [Q]," al final de la línea
@@ -1535,7 +1571,10 @@ class TranslationPipeline:
                 self._dbg_skip.append((text, (int(frame.left + bx / scale), int(frame.top + by / scale),
                                               max(1, int(bw / scale)), max(1, int(bh / scale))), reason))
 
-        for par in group_lines(lines, cjk=self.cjk):
+        from ..ocr.grouping import Paragraph
+
+        for par in group_lines(lines, cjk=self.cjk) + [Paragraph([v], cjk=self.cjk) for v in verticals]:
+            vertical = len(par.lines) == 1 and is_vertical(par.lines[0])
             text = par.text
             if not keep_paragraph(text, self.cfg.min_chars, self.cfg.ignore_numeric):
                 skip("corto", text, par.bbox)
@@ -1544,7 +1583,7 @@ class TranslationPipeline:
             raw = (x, y, pw, ph)
             icon_box = None
             inline = [ic for line in par.lines for ic in line.icons]
-            if len(par.lines) == 1 and not inline:
+            if len(par.lines) == 1 and not inline and not vertical:
                 # Botones con el icono de su tecla delante ("[R] History"): el parche empieza tras el icono
                 # (si no, lo tapa) y la letra de la tecla que leyó el OCR no se traduce ("GOptions")
                 clean, had_key = strip_keycap(text, self.cfg.source_lang)
@@ -1593,7 +1632,11 @@ class TranslationPipeline:
                 style.icon_rect = (int(frame.left + ix / scale), int(frame.top + iy / scale),
                                    max(1, int(iw / scale)), max(1, int(ih / scale)))
             style.highlights = [c for line in par.lines for c in line.highlights]
-            if len(par.lines) == 1 and abs(par.lines[0].skew) >= ROTATED_MIN:
+            if vertical:
+                # se lee de arriba abajo (girado 90°): la traducción va igual, con letra del ancho de la columna
+                style.angle, style.rot_size = 90.0, (ph / scale, pw / scale)
+                style.line_h = pw / scale
+            elif len(par.lines) == 1 and abs(par.lines[0].skew) >= ROTATED_MIN:
                 rot = rotated_size(pw / scale, ph / scale, par.lines[0].skew)
                 if rot is not None:
                     style.angle, style.rot_size = float(par.lines[0].skew), rot
@@ -1829,7 +1872,7 @@ class TranslationPipeline:
         if self._cine_hits:
             # las frases de la cinemática reconocidas mandan: entera, en su sitio, sin que el OCR la cambie
             items = self._with_cine(items)
-        result.items = _unique_keys(items)
+        result.items = _unique_keys(items, self._dup_slots)
         self._place_aside(result.items, frame, now)
         if self.make_plates:
             self._attach_plates(result.items, frame)

@@ -152,3 +152,36 @@ def test_highlighted_word_in_the_middle_does_not_split_the_sentence():
     lines = [OcrLine("By choosing", 1345, 450, 150, 30, 0.9, DARK, white),
              OcrLine("«Look» , you can observe that person.", 1520, 450, 420, 30, 0.9, DARK, yellow)]
     assert [p.text for p in group_lines(lines)] == ["By choosing «Look» , you can observe that person."]
+
+
+def test_book_spines_are_vertical_text_translated_in_their_direction(tmp_path):
+    from a11y.config import TranslationConfig
+    from a11y.layers.translation import TranslationPipeline, is_vertical
+    from a11y.translate import TranslationCache, TranslationService
+    from tests.test_core import FakeGrabber, FakeOcr, FakeTranslator, noise
+
+    assert is_vertical(OcrLine("Persons [Present]", 819, 313, 54, 357))
+    assert not is_vertical(OcrLine("Appendix", 219, 76, 181, 48)) and not is_vertical(OcrLine("I", 0, 0, 10, 40))
+    spines = [OcrLine("Appendix", 300, 100, 30, 160, 0.95), OcrLine("Trivia", 340, 100, 30, 100, 0.95),
+              OcrLine("Choose a file to read.", 100, 500, 400, 30, 0.95)]
+    p = TranslationPipeline(FakeGrabber([noise(1), noise(2)]), FakeOcr([spines, spines]),
+                            TranslationService(FakeTranslator(), TranslationCache(tmp_path / "c.sqlite"), "en", "es"),
+                            TranslationConfig(ignore_dimmed=False, stability_passes=1))
+    res = [p.step() for _ in range(2)][-1]
+    by = {it.key: it for it in res.items}
+    assert set(by) == {"Appendix", "Trivia", "Choose a file to read."}      # dos lomos: dos textos, no uno
+    assert by["Appendix"].translation == "[es] Appendix"                  # se traduce (no es un "logotipo")
+    assert by["Appendix"].style.angle == 90 and by["Appendix"].style.rot_size == (160, 30)
+
+
+def test_each_copy_keeps_its_key_even_if_one_read_misses_the_other():
+    from a11y.layers.translation import DUP, TranslatedItem, _unique_keys
+
+    slots = {}
+    top, low = (1446, 316, 126, 40), (1450, 624, 118, 30)
+    a = [TranslatedItem("Standard", "Standard", "Estándar", top), TranslatedItem("Standard", "Standard", "Estándar", low)]
+    _unique_keys(a, slots)
+    assert {i.rect: i.key for i in a} == {top: "Standard", low: f"Standard{DUP}2"}
+    b = [TranslatedItem("Standard", "Standard", "Estándar", low)]        # esta vez el OCR no vio la de arriba
+    _unique_keys(b, slots)
+    assert b[0].key == f"Standard{DUP}2"                                 # la de abajo sigue siendo la suya

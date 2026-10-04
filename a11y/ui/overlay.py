@@ -961,11 +961,17 @@ class InplaceOverlay(OverlayBase):
         """Texto girado (un título en diagonal): la traducción va en la misma dirección y en el mismo sitio, con
         la letra del alto de la del juego. El fondo: el del juego sin letras si lo hay; si no, una placa girada."""
         length, thick = (v / dpr for v in st.rot_size)
-        px = max(9, int(thick * 0.8))
-        while px > 9 and QFontMetrics(self._font_px(px)).horizontalAdvance(text) > length * 1.15:
+        # que quepa en el sitio del original (el lomo de un libro no se puede ensanchar): primero letra algo más
+        # pequeña y, si aún no cabe, más estrecha
+        px = max(9, int(thick * 0.75))
+        floor = max(9, int(thick * 0.45))
+        while px > floor and QFontMetrics(self._font_px(px)).horizontalAdvance(text) > length:
             px -= 1
         font = self._font_px(px)
-        width = max(length, QFontMetrics(font).horizontalAdvance(text) + 6)
+        adv = QFontMetrics(font).horizontalAdvance(text) + 2
+        squeeze = min(1.0, length / adv) if adv > 0 else 1.0
+        squeeze = max(0.55, squeeze)
+        width = max(length, adv * squeeze)
         plate = getattr(self, "_plate", None)
         if plate is not None:
             qimg, where, _busy = plate
@@ -978,6 +984,9 @@ class InplaceOverlay(OverlayBase):
             p.setPen(Qt.NoPen)
             p.setBrush(bg)
             p.drawRoundedRect(r.adjusted(-4, -2, 4, 2), 4, 4)
+        if squeeze < 1.0:
+            p.scale(squeeze, 1.0)
+            r = QRectF(r.x() / squeeze, r.y(), r.width() / squeeze, r.height())
         p.setFont(font)
         chars = getattr(self, "_chars", None)
         shown = text if chars is None else text[:chars]
