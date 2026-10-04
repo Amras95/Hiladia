@@ -74,6 +74,16 @@ class TextStyle:
         a, b = sorted((lum(self.bg), lum(self.fg)), reverse=True)
         return (a + 0.05) / (b + 0.05)
 
+    def dimmed(self) -> bool:
+        """¿Texto atenuado (el fondo detrás de un menú, un logotipo apagado)? Poco contraste de luz Y de color:
+        unas letras rosas o rojas sobre gris oscuro tienen poco contraste de luz, pero se leen perfectamente."""
+        if self.contrast() >= 2.5:
+            return False
+        fg, bg = (float(v) for v in self.fg), (float(v) for v in self.bg)
+        dist = sum((x - y) ** 2 for x, y in zip(fg, bg)) ** 0.5
+        chroma = max(self.fg) - min(self.fg)
+        return not (dist >= 110 and chroma >= 80)
+
 
 @dataclass
 class TranslatedItem:
@@ -1549,7 +1559,7 @@ class TranslationPipeline:
                     self._sampled[style.sig] = self._sampled.get(style.sig, 0) + 1
                     style.sample, style.sample_ink_h = got
                     style.sample_text = sample_text.strip()
-            if self.cfg.ignore_dimmed and style.contrast() < 2.5:
+            if self.cfg.ignore_dimmed and style.dimmed():
                 skip("atenuado", text, (x, y, pw, ph))
                 continue  # texto atenuado: suele ser el fondo detrás de un menú o un logotipo
             if not getattr(self.cfg, "translate_scenery", False) and self._is_scenery(text, par, rect, icon_box):

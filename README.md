@@ -344,7 +344,10 @@ Activa *Ajustes → Apariencia → «Mostrar las traducciones en streams, grabac
 - Con fondos con mucho ruido, el seguimiento rápido ya no mueve ni quita una traducción si no está seguro;
   y si un texto que dio por desaparecido lo sigue viendo el OCR, deja de quitarlo (lo decide el OCR).
 - **Texto girado** (títulos en diagonal): la traducción se dibuja en la misma dirección.
-- Las letras siempre se leen sobre el fondo real (nada de letras negras sobre una barra oscura).
+- Las letras siempre se leen sobre el fondo real (nada de letras negras sobre una barra oscura). Las de un color vivo
+  (rosa, rojo) se traducen y se respetan aunque tengan poco contraste de luz.
+- La letra (fuente, tamaño y color) se elige una sola vez por frase, y el recuadro no se mueve por las pequeñas
+  diferencias entre lecturas: la traducción no "tiembla".
 - Las traducciones malas de botones guardadas con versiones anteriores («Check» → «¡A ver!») se piden otra vez.
 
 ### Grabar depuración (cuando algo falla en un juego)

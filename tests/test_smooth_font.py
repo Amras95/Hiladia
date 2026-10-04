@@ -259,3 +259,30 @@ def test_next_line_starting_to_type_removes_the_old_translation_at_once(monkeypa
     clock[0] += 0.5
     ov.update_result(StepResult(items=[_item("Where am l right now?", None)]))
     assert "Where am I right now?" in ov.entries
+
+
+def test_same_sentence_keeps_its_size_colour_and_place_between_readings(monkeypatch):
+    from a11y.layers.translation import TextStyle
+
+    clock = [100.0]
+    ov = _overlay(monkeypatch, clock)
+    a = TranslatedItem("Hello there", "Hello there", "Hola", (100, 900, 600, 40),
+                       TextStyle((40, 40, 40), (230, 230, 230), 36, sig="h6"))
+    ov.update_result(StepResult(items=[a]))
+    clock[0] += 0.5
+    b = TranslatedItem("Hello there", "Hello there", "Hola", (102, 899, 603, 41),
+                       TextStyle((40, 40, 40), (200, 60, 60), 31, sig="h5"))
+    ov.update_result(StepResult(items=[b]))
+    e = ov.entries["Hello there"]
+    assert e.item.rect == (100, 900, 600, 40) and e.item.style.line_h == 36 and e.item.style.fg == (230, 230, 230)
+
+
+def test_pink_text_on_grey_keeps_its_colour():
+    from PySide6.QtGui import QColor
+
+    from a11y.layers.translation import TextStyle
+
+    assert overlay_mod._legible(QColor(85, 66, 82), QColor(220, 40, 140))
+    assert not overlay_mod._legible(QColor(85, 66, 82), QColor(110, 100, 110))
+    assert not TextStyle((85, 66, 82), (220, 40, 140), 30).dimmed()   # el rosa no es texto atenuado
+    assert TextStyle((85, 66, 82), (115, 105, 112), 30).dimmed()

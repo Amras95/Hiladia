@@ -133,6 +133,9 @@ class OverlayBase(QWidget):
         self._plate = None
         self._plate_cache: dict[int, tuple] = {}
         self._live_plates: dict[str, tuple] = {}   # clave -> (fondo animado del momento, cuándo llegó)
+        # clave -> (fuente elegida, tamaño): se decide UNA vez por frase. Cada lectura del OCR mide la letra algo
+        # distinta; si se volviera a elegir en cada una, la traducción "tiembla" (cambia de fuente y tamaño)
+        self._font_locks: dict[str, tuple] = {}
         self._last_tick = time.monotonic()
 
     # ------------------------------------------------------------ native
@@ -245,7 +248,11 @@ class OverlayBase(QWidget):
             if e is not None:
                 self._refresh(e, it, now)
                 continue
-            olds = [k for k, o in self.entries.items() if _overlap(o.item.rect, it.rect) > 0.6]
+            # lo que había en ese sitio: casi el mismo recuadro, o uno que se solapa bastante con OTRO texto (la frase
+            # siguiente en el mismo cuadro, de otro tamaño): si no, quedarían dos traducciones una encima de otra
+            olds = [k for k, o in self.entries.items()
+                    if _overlap(o.item.rect, it.rect) > 0.6
+                    or (_overlap(o.item.rect, it.rect) > 0.3 and k not in on_screen and _different(k, it.key))]
             heir = next((self.entries[k] for k in olds
                          if _grows(self.entries[k].item.key, it.key) or _similar(self.entries[k].item.key, it.key)),
                         None)
@@ -338,6 +345,13 @@ class OverlayBase(QWidget):
         return True
 
     def _refresh(self, e: _Entry, it: TranslatedItem, now: float) -> None:
+        old = e.item.style
+        if old is not None and it.style is not None and it.style is not old:
+            # la misma frase: misma letra, tamaño y color que la primera vez (las lecturas varían un poco)
+            it = replace(it, style=replace(it.style, line_h=old.line_h, sig=old.sig, fg=old.fg, lines=old.lines))
+        tol = max(3.0, 0.12 * e.item.rect[3])
+        if all(abs(a - b) <= tol for a, b in zip(e.item.rect, it.rect)):
+            it = replace(it, rect=e.item.rect)   # el OCR mide el recuadro algo distinto cada vez: que no baile
         if now - e.tracked_at < TRACK_TRUST and e.item.rect[2:] == it.rect[2:]:
             # el rastreador lo está moviendo y sabe dónde está AHORA; la lectura del OCR es de hace un momento.
             # (Si hace rato que no lo mueve, vale el OCR: el texto ya se paró donde lo ha leído.)
@@ -408,6 +422,7 @@ class OverlayBase(QWidget):
                 self._live_plates[k] = (live, now)
         for k in [k for k in self._live_plates if k not in self.entries]:
             del self._live_plates[k]
+        self._prune_locks()
         self.update()
 
     def apply_gone(self, keys: list) -> None:
@@ -419,6 +434,11 @@ class OverlayBase(QWidget):
                 self._gone_seen[k] = now
                 self._fade_out(k, now)
         self.update()
+
+    def _prune_locks(self) -> None:
+        if len(self._font_locks) > 2 * len(self.entries) + 50:
+            alive = set(self.entries) | {e.item.key for e, _ in self._fading}
+            self._font_locks = {k: v for k, v in self._font_locks.items() if k in alive}
 
     def clear(self) -> None:
         self.entries.clear()
@@ -757,7 +777,7 @@ class InplaceOverlay(OverlayBase):
         self._match = None
         fg = QColor(*st.fg)
         bg = QColor(*st.bg)
-        if _contrast(bg, fg) < 3.0:
+        if not _legible(bg, fg):
             fg = QColor("white") if bg.lightnessF() < 0.5 else QColor("black")
         if self._plate_for(item) is not None:
             fg = _readable_on_plate(fg, st)
@@ -859,16 +879,22 @@ class InplaceOverlay(OverlayBase):
         if self.cfg.match_game_style and st is not None:
             bg = QColor(*st.bg)                      # opaco: tiene que tapar el texto original
             fg = QColor(*st.fg)
-            if _contrast(bg, fg) < 3.0:
+            if not _legible(bg, fg):
                 fg = QColor("white") if bg.lightnessF() < 0.5 else QColor("black")
             start_px = max(11, int(st.line_h / dpr * 0.8))  # misma altura que las letras del juego
-            if getattr(self.cfg, "match_font", True) and self.font_matcher is not None:
+            lock = self._font_locks.get(item.key)
+            if lock is not None:
+                self._match, start_px = lock
+            elif getattr(self.cfg, "match_font", True) and self.font_matcher is not None:
                 # para las frases, si su estilo aún no tiene fuente, la que más usa el juego; los botones suelen
                 # llevar otra, así que esos esperan a la suya
                 self._match = self.font_matcher.get(getattr(st, "sig", ""),
                                                     allow_any=getattr(item, "role", "") == "dialogue")
                 if self._match is not None:  # la fuente del juego (la más parecida): mismo alto de letra
                     start_px = max(11, int(round(self._match.px_per_line * st.line_h / dpr)))
+                    self._font_locks[item.key] = (self._match, start_px)
+            else:
+                self._font_locks[item.key] = (None, start_px)
         else:
             bg = self._bg()
             bg.setAlphaF(max(0.92, bg.alphaF()))
@@ -1232,7 +1258,7 @@ def _readable_on_plate(fg: QColor, st) -> QColor:
     except Exception:
         return fg
     under = QColor(int(r), int(g), int(b))
-    if _contrast(under, fg) >= 3.0:
+    if _legible(under, fg):
         return fg
     return QColor("white") if under.lightnessF() < 0.55 else QColor("black")
 
@@ -1253,6 +1279,16 @@ def _grows(old: str, new: str) -> bool:
 
     a, b = normalize_key(old), normalize_key(new)
     return len(b) > len(a) >= 2 and b.startswith(a[:-2] if len(a) > 4 else a)
+
+
+def _legible(bg: QColor, fg: QColor) -> bool:
+    """¿Se leen estas letras sobre ese fondo? Por contraste de luz o, si son de un color vivo (rosa, rojo,
+    azul), por contraste de color: el rosa sobre gris oscuro tiene poco contraste de luz y se lee bien."""
+    if _contrast(bg, fg) >= 3.0:
+        return True
+    dist = ((fg.red() - bg.red()) ** 2 + (fg.green() - bg.green()) ** 2 + (fg.blue() - bg.blue()) ** 2) ** 0.5
+    chroma = max(fg.red(), fg.green(), fg.blue()) - min(fg.red(), fg.green(), fg.blue())
+    return dist >= 110 and chroma >= 80
 
 
 def _different(a: str, b: str) -> bool:
