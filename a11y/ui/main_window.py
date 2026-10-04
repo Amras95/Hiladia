@@ -81,6 +81,7 @@ class MainWindow(QMainWindow):
         self.fan_store = FanStore(app_data_dir() / "fanpacks")
         self.source: CaptureSource | None = None
         self.worker: PipelineWorker | None = None
+        self._debug_rec = None   # DebugRecorder: grabación de depuración en marcha
         self.overlay: OverlayBase | None = None
         self.overlay_hidden = False
         self._quitting = False
@@ -285,6 +286,20 @@ class MainWindow(QMainWindow):
         buttons.addWidget(self.snap_btn, 1)
         grid.addLayout(buttons, row, 0, 1, 3)
         row += 1
+        dbg = QHBoxLayout()
+        self.debug_btn = QPushButton("●  Grabar depuración")
+        self.debug_btn.setCheckable(True)
+        self.debug_btn.setToolTip(
+            "Graba lo que ve el programa imagen a imagen (lo que lee, lo que descarta y por qué, y lo que pone "
+            "encima) en una carpeta, para poder enseñar exactamente dónde falla. Atajo: "
+            + self.cfg.hotkeys.debug_record)
+        self.debug_btn.toggled.connect(self._on_debug_toggled)
+        dbg.addWidget(self.debug_btn, 1)
+        self.debug_open_btn = QPushButton("Abrir carpeta de depuración")
+        self.debug_open_btn.clicked.connect(self._open_debug_folder)
+        dbg.addWidget(self.debug_open_btn, 1)
+        grid.addLayout(dbg, row, 0, 1, 3)
+        row += 1
 
         self.status_label = _label("", "muted", wrap=True)
         self.status_label.setAccessibleName("Estado de la traducción")
@@ -311,6 +326,8 @@ class MainWindow(QMainWindow):
                                 triggered=self.open_glossary))
         m_app.addAction(QAction("&Fan-traducciones…", self, shortcut=QKeySequence("Ctrl+F"),
                                 triggered=self.open_fan))
+        m_app.addAction(QAction("Borrar las &cinemáticas guardadas de este juego…", self,
+                                triggered=self.clear_cutscenes))
         m_app.addSeparator()
         m_app.addAction(QAction("&Salir", self, shortcut=QKeySequence("Ctrl+Q"), triggered=self.quit))
         m_help = menu.addMenu("A&yuda")
@@ -661,6 +678,8 @@ class MainWindow(QMainWindow):
         if self.input_watch is not None:
             self.input_watch.close()
             self.input_watch = None
+        if self._debug_rec is not None:
+            self._stop_debug("Traducción detenida")
         w, self.worker = self.worker, None
         self._ensure_subtitles()   # sin traducción en marcha, el panel de subtítulos se quita
         if w is not None:
@@ -719,6 +738,8 @@ class MainWindow(QMainWindow):
             self.overlay.update_result(res)
             if self.subtitles is not None:
                 self.subtitles.feed(res)
+        if self._debug_rec is not None:
+            self._debug_overlay(res)
         if res.learned:
             names = ", ".join(f"«{t}»" for t in res.learned)
             self.statusBar().showMessage(
@@ -1224,6 +1245,129 @@ class MainWindow(QMainWindow):
             self.save_snapshot()
         elif action == "toggle_voice":
             self.toggle_voice()
+        elif action == "debug_record":
+            self.debug_btn.setChecked(not self.debug_btn.isChecked())
+
+    def clear_cutscenes(self) -> None:
+        """Empieza de cero la memoria de cinemáticas del juego (p. ej. tras grabarlas con una versión antigua)."""
+        import shutil
+
+        from ..layers.cutscene import game_slug
+
+        game = self.cfg.glossary.game
+        if not game:
+            self._warn("Primero elige el juego (Glosario del juego).")
+            return
+        folder = app_data_dir() / "cinematicas" / game_slug(game)
+        if not folder.exists():
+            self.statusBar().showMessage(f"No hay cinemáticas guardadas de {game}.", 8000)
+            return
+        answer = QMessageBox.question(
+            self, APP_NAME, f"¿Borrar todas las cinemáticas guardadas de «{game}»? Se volverán a aprender al jugar.",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer != QMessageBox.Yes:
+            return
+        running = self.worker is not None
+        if running:
+            self.stop("Borrando cinemáticas…")
+        shutil.rmtree(folder, ignore_errors=True)
+        self.statusBar().showMessage(f"Cinemáticas de {game} borradas.", 8000)
+        log.info("Cinemáticas borradas: %s", folder)
+        if running:
+            QTimer.singleShot(800, self.start)
+
+    # ============================================================ depuración
+    def _debug_root(self) -> Path:
+        return app_data_dir() / "depuracion"
+
+    def _on_debug_toggled(self, on: bool) -> None:
+        if on:
+            self._start_debug()
+        else:
+            self._stop_debug()
+
+    def _start_debug(self) -> None:
+        if self._debug_rec is not None:
+            return
+        if self.worker is None:
+            self.debug_btn.blockSignals(True)
+            self.debug_btn.setChecked(False)
+            self.debug_btn.blockSignals(False)
+            self._warn("Inicia la traducción primero: la depuración graba lo que el programa lee del juego.")
+            return
+        from ..layers.debugrec import DebugRecorder
+
+        folder = self._debug_root() / time.strftime("%Y%m%d-%H%M%S")
+        self._debug_rec = DebugRecorder(folder)
+        self.worker.debug = self._debug_rec
+        self.debug_btn.setText("■  Parar depuración (grabando…)")
+        self.statusBar().showMessage(f"Grabando depuración en {folder}", 8000)
+        log.info("Grabación de depuración en %s", folder)
+
+    def _stop_debug(self, reason: str = "") -> None:
+        rec, self._debug_rec = self._debug_rec, None
+        if self.worker is not None:
+            self.worker.debug = None
+        self.debug_btn.blockSignals(True)
+        self.debug_btn.setChecked(False)
+        self.debug_btn.blockSignals(False)
+        self.debug_btn.setText("●  Grabar depuración")
+        if rec is None:
+            return
+        import threading
+
+        def finish() -> None:
+            folder = rec.close()
+            log.info("Depuración terminada: %d imágenes en %s", rec.count, folder)
+            if IS_WINDOWS and rec.count:
+                try:
+                    os.startfile(str(folder))   # se abre la carpeta para poder enviar las imágenes
+                except OSError:
+                    pass
+
+        threading.Thread(target=finish, name="debug-close", daemon=True).start()
+        msg = f"Depuración guardada ({rec.count} imágenes) en {rec.root}"
+        self.statusBar().showMessage((reason + ". " if reason else "") + msg, 15000)
+
+    def _open_debug_folder(self) -> None:
+        folder = self._debug_root()
+        folder.mkdir(parents=True, exist_ok=True)
+        if IS_WINDOWS:
+            try:
+                os.startfile(str(folder))
+            except OSError as exc:
+                self._warn(f"No se pudo abrir la carpeta: {exc}")
+        else:
+            self.statusBar().showMessage(str(folder), 10000)
+
+    def _debug_overlay(self, res: StepResult) -> None:
+        """Pone lo que dibuja el overlay encima de la imagen de depuración (lo que ve el jugador)."""
+        rec = self._debug_rec
+        if rec is None:
+            return
+        if rec.full:
+            self._stop_debug("Límite de imágenes alcanzado")
+            return
+        self.debug_btn.setText(f"■  Parar depuración ({rec.count})")
+        if res.debug_seq is None or self.overlay is None or not self.overlay.isVisible():
+            return
+        try:
+            import numpy as np
+            from PySide6.QtGui import QImage
+
+            pm = self.overlay.grab()
+            rect = win32.window_rect(int(self.overlay.winId())) if IS_WINDOWS else None
+            if rect is None:
+                dpr = self.overlay.devicePixelRatioF() or 1.0
+                g = self.overlay.geometry()
+                rect = (int(g.x() * dpr), int(g.y() * dpr), int(g.width() * dpr), int(g.height() * dpr))
+            img = pm.toImage().convertToFormat(QImage.Format.Format_RGBA8888)
+            w, h = img.width(), img.height()
+            arr = np.frombuffer(img.constBits(), np.uint8, count=img.bytesPerLine() * h)
+            arr = arr.reshape(h, img.bytesPerLine())[:, : w * 4].reshape(h, w, 4).copy()
+            rec.add_overlay(res.debug_seq, arr, rect)
+        except Exception:
+            log.debug("Depuración: no se pudo capturar el overlay", exc_info=True)
 
     # ============================================================ settings
     def _on_quick_setting(self) -> None:

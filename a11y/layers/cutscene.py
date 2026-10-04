@@ -463,7 +463,21 @@ class CutsceneMemory:
         for oid, o in list(self.shots.items()):
             if oid == sid or oid not in self.shots or tuple(o.frame[2:]) != tuple(s.frame[2:]):
                 continue
+            ns, no = _norm(s.key), _norm(o.key)
+            if len(ns) >= MIN_CHARS and len(ns) < len(no) and ns in no and _overlap(s.rect, o.rect) > 0.8:
+                # un trozo de la frase entera, dentro de su recuadro (la 2.ª línea sola: "Kaname Date of ABIS.."):
+                # manda la entera
+                self._merge(sid, oid)
+                return self._absorb(oid)
             if not same_place(o.rect, s.rect):
+                continue
+            if ns == no:
+                # la misma frase leída dos veces con distintas marcas de color ("…familiar {with} it?"): el ruido
+                # del fondo a veces parece una palabra resaltada. Se queda la que tiene menos marcas.
+                if s.key.count("{") > o.key.count("{"):
+                    self._merge(sid, oid)
+                    return self._absorb(oid)
+                self._merge(oid, sid)
                 continue
             if grows_into(s.key, o.key):      # esta es la versión a medio escribir: manda la otra
                 self._merge(sid, oid)

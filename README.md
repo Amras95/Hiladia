@@ -63,6 +63,7 @@ Como el instalador no está firmado, Windows SmartScreen puede avisar: *Más inf
 | `Ctrl+Alt+E` | Mover / redimensionar el panel |
 | `Ctrl+Alt+R` | Dibujar la zona con texto |
 | `Ctrl+Alt+O` | Mostrar / ocultar el texto original |
+| `Ctrl+Alt+D` | Grabar / parar la depuración |
 
 Se pueden cambiar en *Aplicación → Ajustes → Atajos*.
 
@@ -329,6 +330,21 @@ Activa *Ajustes → Apariencia → «Mostrar las traducciones en streams, grabac
   el juego.
 - Si capturas la pantalla entera con la app, solo funciona el modo panel (la app filtra su propio texto).
 - Si un juego no admite la captura de ventana, la app vuelve a ocultar las traducciones del stream y lo avisa.
+
+### Grabar depuración (cuando algo falla en un juego)
+
+Con la traducción en marcha, pulsa **● Grabar depuración** (o `Ctrl+Alt+D`), juega el trozo que falla y vuelve a
+pulsarlo. En *Abrir carpeta de depuración* queda una carpeta con la fecha y la hora, con:
+
+- `NNNN_juego.jpg`: lo que leyó el programa, con recuadros (verde: se traduce; azul: frase de cinemática reconocida;
+  rojo: descartado, con el motivo: *corto*, *atenuado*, *escenario*, *nuestra traducción*, *aviso*);
+- `NNNN_visto.jpg`: la misma imagen con las traducciones encima (lo que viste tú);
+- `registro.txt`: por cada imagen, qué leyó el OCR, qué descartó y por qué, y qué tradujo;
+- `resumen_NN.jpg`: hojas con 9 imágenes numeradas, para encontrar rápido el momento del fallo.
+
+Guarda como mucho 5 imágenes por segundo, solo cuando la pantalla cambia, y se para sola a las 900.
+*Aplicación → Borrar las cinemáticas guardadas de este juego* empieza de cero la memoria de cinemáticas (útil si se
+grabaron con una versión antigua).
 
 ### Consejos
 

@@ -67,6 +67,17 @@ def _is_label(text: str) -> bool:
     return len(t.split()) <= 3 and len(t) <= 28 and (t[0].isupper() or t[0].isdigit())
 
 
+_END = re.compile(r"[.!?…。！？][\"'”»)\]]*$")
+
+
+def new_sentence(before: str, after: str) -> bool:
+    """¿Lo de después empieza otra frase u otra cosa? ("This show..." | "Look"; "…question again?" | "BIE-TV"):
+    lo de antes acaba en punto, interrogación, exclamación o puntos suspensivos y lo de después empieza en
+    mayúscula o número. Dos trozos así, separados por un hueco o un icono, no son la misma frase partida."""
+    a, b = before.rstrip(), after.lstrip()
+    return bool(a) and bool(b) and _END.search(a) is not None and (b[0].isupper() or b[0].isdigit())
+
+
 def merge_row_segments(lines: list[OcrLine]) -> list[OcrLine]:
     """El OCR a veces parte una línea en trozos ("…how things" + "went down."): se vuelven a unir."""
     merged: list[OcrLine] = []
@@ -77,6 +88,10 @@ def merge_row_segments(lines: list[OcrLine]) -> list[OcrLine]:
             v_overlap = min(m.y + m.h, line.y + line.h) - max(m.y, line.y)
             gap = line.x - (m.x + m.w)
             if v_overlap >= 0.5 * h and -0.5 * h <= gap <= 1.2 * h:
+                if max(m.h, line.h) / h > 1.8:
+                    continue  # letra de otro tamaño: otra cosa al lado (un aviso de Steam junto al copyright)
+                if gap > 0.6 * h and new_sentence(m.text, line.text):
+                    continue  # otra frase u otro rótulo ("…question again?" | "BIE-TV"), no una frase partida
                 if gap > 0.25 * h and _is_label(m.text) and _is_label(line.text):
                     continue  # botones en fila ("History", "Autoplay", "Options"), no una frase partida
                 if gap > 0.5 * h and m.fg is not None and line.fg is not None and _color_dist(m.fg, line.fg) > 70:

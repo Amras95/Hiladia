@@ -18,7 +18,7 @@ import numpy as np
 from ..capture import Frame, Grabber
 from ..config import TranslationConfig
 from ..ocr import CJK_LANGS, OcrEngine, filter_lines, group_lines, keep_paragraph, normalize
-from ..ocr.grouping import _is_label as is_label, strip_keycap
+from ..ocr.grouping import _is_label as is_label, new_sentence, strip_keycap
 from .langguess import already_in, foreign_script, unknown_ratio
 from .speech import is_dialogue
 from ..translate import TranslationError, TranslationService
@@ -206,6 +206,7 @@ class StepResult:
     live_note: str = ""       # por qué no hay traducción en directo (vacío = disponible o desactivada)
     upgrade_error: str = ""   # por qué no llega la traducción del traductor elegido (se ve la rápida)
     drop: list[str] = field(default_factory=list)  # traducciones que hay que quitar YA (aunque la imagen no cambie)
+    debug_seq: int | None = None  # número de la imagen en la grabación de depuración (para ponerle el overlay)
 
 
 # Números sueltos ("3 keys") cambian el sentido; un dígito dentro de una palabra ("Ga1lery") es ruido del OCR
@@ -517,6 +518,8 @@ def join_inline_icons(img: np.ndarray, lines: list) -> list:
                 follows = bt[:1].islower() or bt[:1] in ",.;:!?)»”'"
                 if is_label(a.text) and not follows:
                     continue  # botones en fila
+                if new_sentence(a.text, bt):
+                    continue  # opciones en fila ("This show... [A] Look [D] Can I hear…?"), no una frase con su icono
                 letter, icon = "*", None
                 tiny = next((o for o in out if o is not a and o is not b and len(o.text.strip()) <= 2
                              and o.x >= a.x + a.w - 0.3 * h and o.x + o.w <= b.x + 0.3 * h
@@ -839,6 +842,8 @@ class TranslationPipeline:
         self._icon_memo: dict[str, tuple] = {}   # botón -> dónde estaba su icono de tecla (relativo a la caja)
         self._recent: dict[str, tuple] = {}      # clave -> (rect, líneas, cuándo): para reconocer texto que se mueve
         self._templates: dict[str, np.ndarray] = {}
+        self.debug = None                        # DebugRecorder: grabación de depuración (botón de la ventana)
+        self._dbg_skip: list[tuple] = []         # (texto, rect, motivo) descartado en esta lectura
 
     # --------------------------------------------------------------- helpers
     CELL = 16  # tamaño de las zonas (en la miniatura de 320 px) para detectar cambios pequeños
@@ -1304,9 +1309,18 @@ class TranslationPipeline:
         lines = attach_edge_icons(img, lines)   # "…con [Q]," al final de la línea
         lines = [mark_highlights(img, ln) for ln in lines]   # palabras en otro color: {information}
         out = []
+        self._dbg_skip = []
+
+        def skip(reason: str, text: str, box) -> None:
+            if self.debug is not None:
+                bx, by, bw, bh = box
+                self._dbg_skip.append((text, (int(frame.left + bx / scale), int(frame.top + by / scale),
+                                              max(1, int(bw / scale)), max(1, int(bh / scale))), reason))
+
         for par in group_lines(lines, cjk=self.cjk):
             text = par.text
             if not keep_paragraph(text, self.cfg.min_chars, self.cfg.ignore_numeric):
+                skip("corto", text, par.bbox)
                 continue
             x, y, pw, ph = par.bbox
             raw = (x, y, pw, ph)
@@ -1378,8 +1392,10 @@ class TranslationPipeline:
                     style.sample, style.sample_ink_h = got
                     style.sample_text = sample_text.strip()
             if self.cfg.ignore_dimmed and style.contrast() < 2.5:
+                skip("atenuado", text, (x, y, pw, ph))
                 continue  # texto atenuado: suele ser el fondo detrás de un menú o un logotipo
             if not getattr(self.cfg, "translate_scenery", False) and self._is_scenery(text, par, rect, icon_box):
+                skip("escenario", text, (x, y, pw, ph))
                 continue  # cartel o rótulo del escenario (o texto en otro idioma): no se traduce
             out.append((text, rect, style))
         return out
@@ -1436,6 +1452,8 @@ class TranslationPipeline:
                 # Cinemática ya vista: la frase que empieza a salir se reconoce por su recorte (sin esperar al OCR)
                 injected = self._cine_watch(frame, cine_small, covered)
                 if injected is not None:
+                    self._dbg_skip = []
+                    self._debug_note(frame, injected, True, extra="Reconocida por su recorte (cinemática ya vista)")
                     return injected
         pending = [it for it in self._last_items if it.translation is None and not it.stuck]
         if not changed and not pending:
@@ -1446,10 +1464,12 @@ class TranslationPipeline:
             learned = self._observe_stable([it.key for it in self._last_items])
             self._note_drawn(self._last_items, time.monotonic())   # sigue dibujado lo mismo
             self._offline_step(time.monotonic())   # pantalla quieta: se aprovecha para repasar cinemáticas
-            return StepResult(learned=learned, live_note=self.live_note, items=list(self._last_items),
-                              upgrade_error=self.service.upgrade_error, source_rect=frame.source_rect, changed=False,
-                              requests=self.service.stats.requests, improving=self.service.pending_upgrades,
-                              drop=self._take_dropped())
+            still = StepResult(learned=learned, live_note=self.live_note, items=list(self._last_items),
+                               upgrade_error=self.service.upgrade_error, source_rect=frame.source_rect, changed=False,
+                               requests=self.service.stats.requests, improving=self.service.pending_upgrades,
+                               drop=self._take_dropped())
+            self._debug_note(frame, still, False)
+            return still
 
         result = StepResult(source_rect=frame.source_rect, changed=changed, live_note=self.live_note,
                             capture_method=getattr(self.grabber, "using", ""),
@@ -1459,7 +1479,13 @@ class TranslationPipeline:
             detected = self._ocr(frame)
             self._mark_read()
             result.ocr_ms = (time.perf_counter() - t0) * 1000
-            detected = self._drop_notifications(self._drop_own_output(detected), frame)
+            raw_read = list(detected)
+            mine = self._drop_own_output(detected)
+            detected = self._drop_notifications(mine, frame)
+            if self.debug is not None:
+                kept_own, kept = {id(d) for d in mine}, {id(d) for d in detected}
+                self._dbg_skip += [(d[0], d[1], "nuestra traducción" if id(d) not in kept_own else "aviso")
+                                   for d in raw_read if id(d) not in kept]
             keys = {normalize(d[0]) for d in detected}
             self._seen = {k: self._seen.get(k, 0) + 1 for k in keys}
             if settled:
@@ -1599,7 +1625,30 @@ class TranslationPipeline:
         self._note_drawn(result.items, tnow)
         self._last_items = result.items
         result.drop = [k for k in self._take_dropped() if k not in {it.key for it in result.items}]
+        self._debug_note(frame, result, changed, detected if changed else ())
         return result
+
+    def _debug_note(self, frame: Frame, result: StepResult, changed: bool, detected=(), extra: str = "") -> None:
+        """Grabación de depuración: guarda esta imagen con lo leído, lo descartado y lo que se pone."""
+        rec = self.debug
+        if rec is None or not rec.due(changed):
+            return
+        if rec.closed:
+            self.debug = None
+            return
+        cine = ""
+        if self.cutscenes is not None:
+            try:
+                cine = "cinemática en marcha" if self.cutscenes.armed(time.monotonic()) else ""
+            except Exception:
+                pass
+        status = ", ".join(s for s in (cine, "la captura ve el overlay" if self._sees_self(time.monotonic()) else "",
+                                       result.error) if s)
+        if result.drop:
+            extra = (extra + "  " if extra else "") + "Se quitan: " + "; ".join(repr(k[:60]) for k in result.drop)
+        result.debug_seq = rec.note(frame.image, (frame.left, frame.top), changed=changed, items=result.items,
+                                    skipped=self._dbg_skip if changed else (), ocr=[(d[0], d[1]) for d in detected],
+                                    status=status, extra=extra)
 
     def _note_drawn(self, items: list, now: float) -> None:
         drawn = [it for it in items if it.translation and it.translation != it.key and not it.stuck]
@@ -2161,6 +2210,7 @@ if Signal is not None:
             self.filter_own_output = False
             self.mask_provider = None
             self.active_provider = None
+            self.debug = None            # DebugRecorder (grabación de depuración) o None
 
         def stop(self) -> None:
             self._stop = True
@@ -2181,6 +2231,7 @@ if Signal is not None:
                 while not self._stop:
                     t0 = time.perf_counter()
                     self.pipeline.filter_own_output = self.filter_own_output
+                    self.pipeline.debug = self.debug
                     try:
                         res = self.pipeline.step()
                     except Exception as exc:

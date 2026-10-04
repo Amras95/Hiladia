@@ -25,6 +25,7 @@ HOTKEY_LABELS = {
     "toggle_original": "Mostrar / ocultar texto original",
     "save_snapshot": "Guardar captura con traducciones",
     "toggle_voice": "Activar / desactivar la lectura en voz alta",
+    "debug_record": "Grabar / parar la depuración",
 }
 
 
