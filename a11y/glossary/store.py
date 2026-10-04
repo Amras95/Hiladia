@@ -207,6 +207,13 @@ class Glossary:
                                  [(game, t, now) for t in texts])
             self._db.commit()
 
+    def forget_lines(self, game: str) -> int:
+        """Olvida las frases vistas en un juego (p. ej. si se guardaron mal con una versión anterior)."""
+        with self._lock:
+            n = self._db.execute("DELETE FROM game_lines WHERE game=?", (game,)).rowcount
+            self._db.commit()
+        return n
+
     def lines(self, game: str) -> list[str]:
         with self._lock:
             rows = self._db.execute("SELECT text FROM game_lines WHERE game=? ORDER BY first_seen, rowid",

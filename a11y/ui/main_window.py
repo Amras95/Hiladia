@@ -326,7 +326,7 @@ class MainWindow(QMainWindow):
                                 triggered=self.open_glossary))
         m_app.addAction(QAction("&Fan-traducciones…", self, shortcut=QKeySequence("Ctrl+F"),
                                 triggered=self.open_fan))
-        m_app.addAction(QAction("Borrar las &cinemáticas guardadas de este juego…", self,
+        m_app.addAction(QAction("Borrar lo &aprendido de este juego (cinemáticas y frases vistas)…", self,
                                 triggered=self.clear_cutscenes))
         m_app.addSeparator()
         m_app.addAction(QAction("&Salir", self, shortcut=QKeySequence("Ctrl+Q"), triggered=self.quit))
@@ -1249,7 +1249,8 @@ class MainWindow(QMainWindow):
             self.debug_btn.setChecked(not self.debug_btn.isChecked())
 
     def clear_cutscenes(self) -> None:
-        """Empieza de cero la memoria de cinemáticas del juego (p. ej. tras grabarlas con una versión antigua)."""
+        """Empieza de cero lo aprendido del juego: las cinemáticas grabadas y las frases ya vistas (las que sirven
+        para reconocer una frase a medio escribir). Útil si se guardaron mal con una versión anterior."""
         import shutil
 
         from ..layers.cutscene import game_slug
@@ -1259,20 +1260,19 @@ class MainWindow(QMainWindow):
             self._warn("Primero elige el juego (Glosario del juego).")
             return
         folder = app_data_dir() / "cinematicas" / game_slug(game)
-        if not folder.exists():
-            self.statusBar().showMessage(f"No hay cinemáticas guardadas de {game}.", 8000)
-            return
         answer = QMessageBox.question(
-            self, APP_NAME, f"¿Borrar todas las cinemáticas guardadas de «{game}»? Se volverán a aprender al jugar.",
+            self, APP_NAME, f"¿Borrar las cinemáticas guardadas y las frases ya vistas de «{game}»? Se volverán a "
+            "aprender al jugar. (Las traducciones y el glosario no se tocan.)",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if answer != QMessageBox.Yes:
             return
         running = self.worker is not None
         if running:
-            self.stop("Borrando cinemáticas…")
+            self.stop("Borrando lo aprendido del juego…")
         shutil.rmtree(folder, ignore_errors=True)
-        self.statusBar().showMessage(f"Cinemáticas de {game} borradas.", 8000)
-        log.info("Cinemáticas borradas: %s", folder)
+        n = self.glossary.forget_lines(game)
+        self.statusBar().showMessage(f"Borradas las cinemáticas y {n} frases vistas de {game}.", 8000)
+        log.info("Borrado lo aprendido de %s: cinemáticas (%s) y %d frases", game, folder, n)
         if running:
             QTimer.singleShot(800, self.start)
 

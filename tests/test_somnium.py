@@ -102,3 +102,21 @@ def test_words_glued_by_the_ocr_are_split_but_names_are_not():
     assert fix_glued_words("OptionsandLook") == "Options and Look"
     for keep in ("Kaname Date", "Somnium", "Ryuki", "Investigation", "THE SOMNIUM FILES nirvanA Initiative"):
         assert fix_glued_words(keep) == keep
+
+
+def test_a_finished_sentence_is_not_taken_for_the_start_of_a_longer_remembered_one(tmp_path):
+    from a11y.layers.memory import LineMemory
+    from a11y.config import TranslationConfig
+    from a11y.layers.translation import TranslationPipeline
+    from a11y.translate import TranslationCache, TranslationService
+    from tests.test_core import FakeGrabber, FakeOcr, FakeTranslator, line, noise
+
+    merged = "Where am I...? What? You're joking, right? What are you talking about?"
+    cache = TranslationCache(tmp_path / "c.sqlite")
+    svc = TranslationService(FakeTranslator(), cache, "en", "es")
+    svc.translate([merged])
+    p = TranslationPipeline(FakeGrabber([noise(i) for i in range(3)]), FakeOcr([[line("Where am I...?", 10, 10)]] * 3),
+                            svc, TranslationConfig(ignore_dimmed=False, stability_passes=2))
+    p._memory = LineMemory([merged])
+    res = [p.step() for _ in range(3)][-1]
+    assert res.items[0].translation == "[es] Where am I...?"

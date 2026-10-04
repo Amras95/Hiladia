@@ -220,11 +220,17 @@ class OverlayBase(QWidget):
                 # Aún sin traducir: si en ese mismo sitio ya hay una traducción de un texto casi igual
                 # (el OCR leyó una letra distinta), se mantiene en pantalla en vez de quitarla.
                 # Solo un rato: si el texto de debajo ya es otro, la traducción vieja no puede quedarse.
-                for e in self.entries.values():
-                    if (now - e.confirmed < KEEP_ALIVE_SECONDS and _overlap(e.item.rect, it.rect) > 0.6
-                            and (_similar(e.item.key, it.key) or _grows(e.item.key, it.key))):
+                for k, e in list(self.entries.items()):
+                    if _overlap(e.item.rect, it.rect) <= 0.5:
+                        continue
+                    if now - e.confirmed < KEEP_ALIVE_SECONDS and _overlap(e.item.rect, it.rect) > 0.6 \
+                            and (_similar(e.item.key, it.key) or _grows(e.item.key, it.key)):
                         e.last_seen = now
                         on_screen.add(e.item.key)
+                    elif k not in on_screen and _different(e.item.key, it.key):
+                        # en ese sitio ya hay OTRO texto (la frase siguiente empieza a escribirse): la traducción
+                        # de la anterior se quita ya, no cuando el OCR deje de leerla del todo
+                        self._fade_out(k, now)
                 continue
             if _same_text(it.translation, it.original):
                 continue  # la traducción es igual ("No", "Fender"): no hace falta taparlo
@@ -1247,6 +1253,16 @@ def _grows(old: str, new: str) -> bool:
 
     a, b = normalize_key(old), normalize_key(new)
     return len(b) > len(a) >= 2 and b.startswith(a[:-2] if len(a) > 4 else a)
+
+
+def _different(a: str, b: str) -> bool:
+    """¿Son claramente textos distintos? (no una lectura algo distinta del mismo, ni el mismo a medio escribir)"""
+    pa, pb = _plain(a).lower(), _plain(b).lower()
+    if len(pb) < 4 or _grows(a, b) or pa.startswith(pb[: max(4, len(pb) // 2)]):
+        return False
+    from difflib import SequenceMatcher
+
+    return SequenceMatcher(None, pa, pb).ratio() < 0.5
 
 
 def _similar(a: str, b: str) -> bool:

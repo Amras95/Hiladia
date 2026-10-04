@@ -764,6 +764,7 @@ _FILLER = {"the", "a", "an", "and", "or", "but", "of", "to", "in", "on", "at", "
 
 
 ROTATED_MIN = 4.0   # grados: menos que esto se dibuja recto
+_FINISHED = re.compile(r"[.!?…][\"'”»)]*$")
 
 
 def rotated_size(w: float, h: float, angle: float) -> tuple[float, float] | None:
@@ -1392,6 +1393,8 @@ class TranslationPipeline:
                 want[k] = (twin, None)
                 continue
             done = memory.complete(k)
+            if done is not None and self._seen.get(k, 0) >= 2 and _FINISHED.search(plain_text(k)):
+                done = None   # ya leída igual dos veces y acaba en punto: es una frase entera, no el principio de otra
             if done is not None:
                 want[k] = done
         if not want:

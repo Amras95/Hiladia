@@ -359,8 +359,8 @@ pulsarlo. En *Abrir carpeta de depuración* queda una carpeta con la fecha y la 
 - `resumen_NN.jpg`: hojas con 9 imágenes numeradas, para encontrar rápido el momento del fallo.
 
 Guarda como mucho 5 imágenes por segundo, solo cuando la pantalla cambia, y se para sola a las 900.
-*Aplicación → Borrar las cinemáticas guardadas de este juego* empieza de cero la memoria de cinemáticas (útil si se
-grabaron con una versión antigua).
+*Aplicación → Borrar lo aprendido de este juego* empieza de cero las cinemáticas grabadas y las frases ya vistas
+(útil si se guardaron mal con una versión anterior). Las traducciones y el glosario no se tocan.
 
 ### Consejos
 

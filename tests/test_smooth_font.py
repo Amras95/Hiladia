@@ -245,3 +245,17 @@ def test_rotated_title_size():
     w, h = 300 * math.cos(a) + 30 * math.sin(a), 300 * math.sin(a) + 30 * math.cos(a)
     length, thick = rotated_size(w, h, -30)
     assert abs(length - 300) < 1 and abs(thick - 30) < 1
+
+
+def test_next_line_starting_to_type_removes_the_old_translation_at_once(monkeypatch):
+    clock = [100.0]
+    ov = _overlay(monkeypatch, clock)
+    ov.update_result(StepResult(items=[_item("You see that button on the table, right?", "¿Ves ese botón?")]))
+    clock[0] += 0.5
+    ov.update_result(StepResult(items=[_item("Push it and you", None)]))   # la frase siguiente, escribiéndose
+    assert not ov.entries
+    # ... pero una lectura algo distinta de la misma frase no la quita
+    ov.update_result(StepResult(items=[_item("Where am I right now?", "¿Dónde estoy?")]))
+    clock[0] += 0.5
+    ov.update_result(StepResult(items=[_item("Where am l right now?", None)]))
+    assert "Where am I right now?" in ov.entries
