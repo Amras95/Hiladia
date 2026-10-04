@@ -86,13 +86,19 @@ class TermProtector:
         """Parte de la clave de caché: cambia si cambian los términos protegidos de este texto."""
         return "|".join(f"{t}={self.terms.get(t) or ''}" for t in self.terms_in(text))
 
-    def prepare(self, text: str, xml: bool = False) -> Prepared:
+    def prepare(self, text: str, xml: bool = False, skip_translated: bool = False) -> Prepared:
+        """`skip_translated`: los términos con traducción fija ("Boss" → "Jefa") se dejan en el texto (el
+        traductor los traduce con su glosario y ajusta la gramática: "a las órdenes de la jefa")."""
         found = self.terms_in(text)
+        if skip_translated:
+            found = [t for t in found if not self.terms.get(t)]
         if not found:
             return Prepared(text, _keep_keys(html.escape(text, quote=False)) if xml else text, xml=xml)
         if xml:
             parts, last = [], 0
             for m in self._regex.finditer(text):
+                if skip_translated and self.terms.get(m.group()):
+                    continue
                 parts.append(html.escape(text[last:m.start()], quote=False))
                 parts.append(f"<keep>{html.escape(self.output_for(m.group()), quote=False)}</keep>")
                 last = m.end()

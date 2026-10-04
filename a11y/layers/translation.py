@@ -222,6 +222,9 @@ class StepResult:
     drop: list[str] = field(default_factory=list)  # traducciones que hay que quitar YA (aunque la imagen no cambie)
     debug_seq: int | None = None  # número de la imagen en la grabación de depuración (para ponerle el overlay)
     grab_t: float = 0.0  # cuándo se capturó la imagen leída (time.monotonic): más nueva que un "ya no está"?
+    # frases de diálogo que desaparecieron antes de traducirse y cuya traducción acaba de llegar:
+    # (clave, traducción, personaje), para dejarlas a un lado el tiempo de leerlas
+    late: list = field(default_factory=list)
 
 
 # Números sueltos ("3 keys") cambian el sentido; un dígito dentro de una palabra ("Ga1lery") es ruido del OCR
@@ -999,6 +1002,7 @@ class TranslationPipeline:
         self._recent: dict[str, tuple] = {}      # clave -> (rect, líneas, cuándo): para reconocer texto que se mueve
         self._templates: dict[str, np.ndarray] = {}
         self.debug = None                        # DebugRecorder: grabación de depuración (botón de la ventana)
+        self._late: dict[str, tuple] = {}         # frase que se fue sin traducir -> (personaje, cuándo se fue)
         self._dbg_skip: list[tuple] = []         # (texto, rect, motivo) descartado en esta lectura
 
     # --------------------------------------------------------------- helpers
@@ -1652,6 +1656,7 @@ class TranslationPipeline:
             raw_read = list(detected)
             mine = self._drop_own_output(detected)
             detected = self._drop_notifications(mine, frame)
+            self._note_vanished({normalize(d[0]) for d in detected})
             if self.debug is not None:
                 kept_own, kept = {id(d) for d in mine}, {id(d) for d in detected}
                 self._dbg_skip += [(d[0], d[1], "nuestra traducción" if id(d) not in kept_own else "aviso")
@@ -1734,6 +1739,7 @@ class TranslationPipeline:
                 self._retry_after = time.monotonic() + self._backoff
                 self._error = str(exc)
             result.translate_ms = (time.perf_counter() - t0) * 1000
+        result.late = self._translate_late(now)
         if self._error and to_translate:
             secs = max(0, int(self._retry_after - time.monotonic()))
             result.error = f"{self._error} (reintento en {secs} s)" if secs else self._error
@@ -1826,6 +1832,43 @@ class TranslationPipeline:
         result.debug_seq = rec.note(frame.image, (frame.left, frame.top), changed=changed, items=result.items,
                                     skipped=self._dbg_skip if changed else (), ocr=[(d[0], d[1]) for d in detected],
                                     status=status, extra=extra)
+
+    def _note_vanished(self, present: set) -> None:
+        """Frases de diálogo que se han ido de la pantalla sin llegar a traducirse (cinemática muy rápida): se
+        traducen igual, para dejarlas a un lado el tiempo de leerlas. Solo las que estaban enteras (leídas igual
+        dos veces), no un trozo a medio escribir."""
+        now = time.monotonic()
+        for it in self._last_items:
+            k = it.key
+            if k in present or it.translation is not None or it.stuck or it.progress is not None:
+                continue
+            if self._seen.get(k, 0) < 2 or len(plain_text(k).split()) < 3:
+                continue
+            lines = it.style.lines if it.style is not None else 1
+            if not (it.role == "dialogue" or is_dialogue(plain_text(k), lines)):
+                continue
+            if any(p.startswith(plain_text(k)[: max(6, len(k) // 2)]) for p in present):
+                continue   # sigue escribiéndose (la versión más larga está en pantalla)
+            self._late.setdefault(k, (it.speaker, now))
+        for k in [k for k, (_, t) in self._late.items() if now - t > 10.0]:
+            del self._late[k]
+
+    def _translate_late(self, now: float) -> list:
+        if not self._late:
+            return []
+        want = [k for k in self._late if k not in self._translations][:4]
+        if want and now >= self._retry_after:
+            try:
+                self._translations.update(self.service.translate(want))
+            except TranslationError:
+                pass
+        out = []
+        for k in [k for k in self._late if k in self._translations]:
+            speaker, _ = self._late.pop(k)
+            tr = self._translations[k]
+            if tr and tr != k:
+                out.append((k, tr, speaker))
+        return out
 
     def _note_drawn(self, items: list, now: float) -> None:
         drawn = [it for it in items if it.translation and it.translation != it.key and not it.stuck]

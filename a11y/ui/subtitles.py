@@ -20,8 +20,18 @@ from .common import physical_to_logical
 _FLAGS = (Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
           | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus)
 
-SIDES = ("off", "left", "right", "bottom")
+SIDES = ("off", "left", "right", "bottom", "auto")
 FADE = 1.5   # s de desvanecimiento al final
+
+# Tiempo de lectura de una frase: 1 s para fijar la vista + 0,3 s por palabra (≈ 200 palabras por minuto, la
+# velocidad de lectura de subtítulos de un adulto), entre 2,5 y 12 s.
+READ_BASE, READ_PER_WORD, READ_MIN, READ_MAX = 1.0, 0.3, 2.5, 12.0
+
+
+def reading_seconds(text: str) -> float:
+    """Segundos que hacen falta para leer `text` con calma."""
+    words = len(_plain(text).split())
+    return max(READ_MIN, min(READ_MAX, READ_BASE + READ_PER_WORD * words))
 
 
 def _plain(text: str) -> str:
@@ -35,6 +45,16 @@ class _Line:
     text: str
     since: float
     last: float
+    until: float = 0.0     # modo automático: hasta cuándo se queda (0 = según `seconds`)
+
+
+@dataclass
+class _Shown:
+    """Frase de diálogo que está en pantalla (modo automático): desde cuándo se ve su traducción."""
+    text: str
+    speaker: str
+    since: float
+    last: float
 
 
 class SubtitleLog(QWidget):
@@ -46,6 +66,8 @@ class SubtitleLog(QWidget):
         self.max_lines = max(1, int(max_lines))
         self.font_family, self.font_size = font_family, font_size
         self.lines: list[_Line] = []
+        self._shown: dict[str, _Shown] = {}   # modo automático: lo que está ahora en pantalla
+        self._avoid: list[tuple] = []          # modo automático: dónde hay texto del juego (no se pone ahí)
         self._game: tuple[int, int, int, int] | None = None
         self.excluded = False   # True si Windows lo oculta de las capturas (la app no lo ve al leer la pantalla)
         self.setAttribute(Qt.WA_TranslucentBackground)
@@ -60,6 +82,9 @@ class SubtitleLog(QWidget):
         if getattr(result, "paused", False):
             return
         now = time.monotonic()
+        if self.side == "auto":
+            self._feed_auto(result, now)
+            return
         if result.source_rect:
             self.place(result.source_rect)
         for it in result.items:
@@ -78,10 +103,50 @@ class SubtitleLog(QWidget):
             self.lines = self.lines[-self.max_lines:]
         self.update()
 
+    def _feed_auto(self, result, now: float) -> None:
+        """Solo las frases que pasan demasiado rápido: cuando una frase de diálogo desaparece del juego antes de
+        que haya dado tiempo a leer su traducción, se queda aquí lo que falte (más palabras, más tiempo). Las que
+        llegan traducidas tarde (la frase ya se fue) también."""
+        present: set[str] = set()
+        self._avoid = [tuple(it.rect) for it in result.items]
+        for it in result.items:
+            if getattr(it, "role", "") != "dialogue" or not it.translation or it.stuck or it.translation == it.key:
+                continue
+            if it.progress is not None and not getattr(it, "instant", False):
+                continue
+            key = getattr(it, "dialog_id", "") or it.key
+            present.add(key)
+            sh = self._shown.get(key)
+            if sh is None:
+                self._shown[key] = _Shown(_plain(it.translation), getattr(it, "speaker", "") or "", now, now)
+            else:
+                sh.text, sh.last = _plain(it.translation), now
+        for key, tr, speaker in getattr(result, "late", ()) or ():
+            self._add_auto(key, _plain(tr), speaker, 0.0, now)   # no llegó a verse: entera
+        if getattr(result, "changed", True):
+            for key in [k for k in self._shown if k not in present]:
+                sh = self._shown.pop(key)
+                self._add_auto(key, sh.text, sh.speaker, now - sh.since, now)   # lo que llegó a verse
+        if result.source_rect:
+            band = self._free_band(result.source_rect)
+            if band != getattr(self, "_band", None):
+                self._band = band
+                self._game = None
+                self.place(result.source_rect)
+        self.update()
+
+    def _add_auto(self, key: str, text: str, speaker: str, seen: float, now: float) -> None:
+        owed = reading_seconds(text) - seen
+        if owed < 0.8 or any(ln.key == key or ln.text == text for ln in self.lines):
+            return   # ya dio tiempo a leerla (o ya está aquí)
+        self.lines.append(_Line(key, speaker, text, now, now, until=now + max(2.0, owed)))
+        self.lines = self.lines[-self.max_lines:]
+
     def _expire(self) -> None:
         now = time.monotonic()
         before = len(self.lines)
-        self.lines = [ln for ln in self.lines if now - ln.last < self.seconds + FADE]
+        self.lines = [ln for ln in self.lines
+                      if (now < ln.until + FADE if ln.until else now - ln.last < self.seconds + FADE)]
         if self.lines or before:
             self.update()
 
@@ -95,7 +160,9 @@ class SubtitleLog(QWidget):
             return
         self._game = game_rect
         x, y, w, h = game_rect
-        if self.side == "left":
+        if self.side == "auto":
+            r = self._free_band(game_rect)
+        elif self.side == "left":
             r = (x + 12, y + int(h * 0.08), int(w * 0.27), int(h * 0.62))
         elif self.side == "bottom":
             r = (x + int(w * 0.1), y + h - int(h * 0.2) - 8, int(w * 0.8), int(h * 0.2))
@@ -104,6 +171,21 @@ class SubtitleLog(QWidget):
         self.setGeometry(physical_to_logical(*r))
         if IS_WINDOWS and self.isVisible():
             win32.set_window_rect(int(self.winId()), *r)
+
+    def _free_band(self, game_rect: tuple) -> tuple:
+        """Una franja de la pantalla del juego sin texto: arriba si está libre (los diálogos suelen ir abajo), si no
+        en el centro, y si no a la derecha."""
+        x, y, w, h = game_rect
+        bands = [(x + int(w * 0.15), y + int(h * 0.04), int(w * 0.7), int(h * 0.24)),
+                 (x + int(w * 0.15), y + int(h * 0.36), int(w * 0.7), int(h * 0.22)),
+                 (x + w - int(w * 0.27) - 12, y + int(h * 0.08), int(w * 0.27), int(h * 0.62))]
+
+        def busy(b) -> bool:
+            bx, by, bw, bh = b
+            return any(min(bx + bw, ax + aw) > max(bx, ax) and min(by + bh, ay + ah) > max(by, ay)
+                       for ax, ay, aw, ah in self._avoid)
+
+        return next((b for b in bands if not busy(b)), bands[0])
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -139,13 +221,18 @@ class SubtitleLog(QWidget):
             _, hn, ht = blocks.pop(0)
             total -= hn + ht + gap
         top = self.height() - min(total, self.height())   # anclado abajo: lo más nuevo, abajo del todo
+        if self.side == "auto":
+            top = 0   # en una franja libre de arriba o del centro: pegado arriba
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(10, 12, 16, 190))
         p.drawRoundedRect(QRectF(0, top, self.width(), min(total, self.height())), 12, 12)
         y = top + pad
         for ln, h_name, h_text in blocks:
-            age = now - ln.last
-            alpha = 1.0 if age < self.seconds else max(0.0, 1.0 - (age - self.seconds) / FADE)
+            if ln.until:
+                alpha = 1.0 if now < ln.until else max(0.0, 1.0 - (now - ln.until) / FADE)
+            else:
+                age = now - ln.last
+                alpha = 1.0 if age < self.seconds else max(0.0, 1.0 - (age - self.seconds) / FADE)
             newest = ln is self.lines[-1]
             if h_name:
                 c = QColor(255, 210, 120)

@@ -170,16 +170,74 @@ class DeepLTranslator(Translator):
         self._level = 0
         self._context: deque[str] = deque(maxlen=3)  # últimas frases de diálogo (originales)
         self._session = None
+        self._glossary: tuple[str, str] | None = None   # (huella de las entradas, id del glosario en DeepL)
+        self._glossary_failed: str = ""                 # huella con la que DeepL no aceptó el glosario
 
     @classmethod
     def available(cls) -> bool:
         return importlib.util.find_spec("requests") is not None
+
+    def glossary_ready(self, terms: dict[str, str], src: str, tgt: str) -> bool:
+        """Glosario de DeepL con las traducciones fijas del jugador ("Boss" → "Jefa"): DeepL las usa ajustando la
+        gramática de la frase (artículo, género), cosa que no puede hacer con el término "congelado" en <keep>.
+        Se crea una vez por conjunto de términos. Devuelve False si no se puede (y se usa <keep>)."""
+        import hashlib
+
+        import requests
+
+        terms = {k.strip(): v.strip() for k, v in terms.items() if k and v and "\t" not in k + v and "\n" not in k + v}
+        if not terms or not self.api_key or not src or src == "auto":
+            self._active_glossary = None
+            return False
+        entries = {}
+        for k, v in terms.items():
+            entries[k] = v
+            if k.lower() != k:
+                entries.setdefault(k.lower(), v.lower() if v[:1].isupper() and v[1:].islower() else v)
+        tsv = "\n".join(f"{k}\t{v}" for k, v in sorted(entries.items()))
+        mark = hashlib.sha1(f"{src}>{tgt}\n{tsv}".encode("utf-8")).hexdigest()
+        if self._glossary is not None and self._glossary[0] == mark:
+            self._active_glossary = self._glossary[1]
+            return True
+        if mark == self._glossary_failed:
+            self._active_glossary = None
+            return False
+        host = "api-free.deepl.com" if self.api_key.endswith(":fx") else "api.deepl.com"
+        if self._session is None:
+            self._session = requests.Session()
+        try:
+            r = self._session.post(f"https://{host}/v2/glossaries", timeout=10,
+                                   headers={"Authorization": f"DeepL-Auth-Key {self.api_key}"},
+                                   json={"name": "Ariadna Guide", "entries_format": "tsv", "entries": tsv,
+                                         "source_lang": src.split("-")[0].lower(),
+                                         "target_lang": tgt.split("-")[0].lower()})
+            ok = r.status_code in (200, 201)
+            gid = r.json().get("glossary_id") if ok else None
+        except Exception as exc:   # sin red, respuesta rara…: se sigue con <keep>
+            log.info("DeepL: no se pudo crear el glosario (%s)", exc)
+            ok, gid = False, None
+        if not gid:
+            self._glossary_failed = mark
+            self._active_glossary = None
+            return False
+        old = self._glossary
+        self._glossary = (mark, gid)
+        self._active_glossary = gid
+        if old is not None:
+            try:
+                self._session.delete(f"https://{host}/v2/glossaries/{old[1]}", timeout=5,
+                                     headers={"Authorization": f"DeepL-Auth-Key {self.api_key}"})
+            except Exception:
+                pass
+        return True
 
     def _body(self, texts: list[str], src: str, tgt: str, level: str, context: bool = True) -> dict:
         body: dict = {"text": texts, "target_lang": _DEEPL_TARGET.get(tgt, tgt.upper()),
                       "tag_handling": "xml", "ignore_tags": ["keep"]}
         if src and src != "auto":
             body["source_lang"] = _DEEPL_SOURCE.get(src, src.split("-")[0].upper())
+            if getattr(self, "_active_glossary", None):
+                body["glossary_id"] = self._active_glossary
         if context and level in ("full", "context") and self._context:
             body["context"] = " ".join(self._context)
         if level == "full":

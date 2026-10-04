@@ -81,6 +81,38 @@ def grows_into(short: str, long: str) -> bool:
     return len(a) >= 8 and SequenceMatcher(None, a, b[:len(a)]).ratio() >= 0.85
 
 
+def _scrolls(a: str, b: str) -> bool:
+    """¿`b` es `a` desplazado (texto que pasa de derecha a izquierda)? Un trozo del medio o del final de `a`
+    está al principio de `b`."""
+    if len(a) < 16 or len(b) < 16:
+        return False
+    p = 0
+    while p < min(len(a), len(b)) and a[p] == b[p]:
+        p += 1   # lo que no se mueve (un título delante de la cinta: "AIBA's Trivia")
+    for start in range(p, min(len(b) - 12, p + 12)):
+        w = b[start:start + 12]
+        idx = a.find(w, start + 3)
+        if idx != -1:
+            return True   # lo que en `a` estaba más a la derecha, en `b` está más a la izquierda
+    return False
+
+
+def _band(a: tuple, b: tuple) -> bool:
+    """¿Misma franja horizontal de la pantalla? (misma altura, solapándose en horizontal)"""
+    tol = max(10, 0.7 * min(a[3], b[3]))
+    return abs(a[1] - b[1]) <= tol and min(a[0] + a[2], b[0] + b[2]) > max(a[0], b[0])
+
+
+def _ui_junk(key: str) -> bool:
+    """Barra de controles leída con los iconos como letras ("alSChoose Optionsove Cars or", "/ 11 Move Camera"):
+    no es una frase de la cinemática."""
+    from .translation import _junk_token
+
+    toks = _MARKUP.sub(" ", key).split()[:-1]   # la última palabra puede estar a medio escribir ("…the m")
+    return any(_junk_token(t) and any(c.isalpha() for c in t) for t in toks) and not re.search(r"[.!?…]\S*$", key) \
+        or bool(re.search(r"(Move|Choose) ?(Cursor|Camera|Options)|Space ?Check", key))
+
+
 def same_place(a: tuple, b: tuple) -> bool:
     """¿Salen en el mismo sitio? (la versión a medio escribir cabe dentro de la completa y empieza a la misma altura)"""
     tol = max(10, 0.7 * min(a[3], b[3]))
@@ -234,6 +266,7 @@ class CutsceneMemory:
                 and it.progress is None and not getattr(it, "instant", False)
                 and not (it.translation and it.translation == it.key and not it.live)
                 and not _covered(it.rect, covered)]
+        done = [it for it in done if not self._ticker(it, now) and not _ui_junk(it.key)]
         if not done:
             return
         self._last_line_t = now
@@ -262,6 +295,26 @@ class CutsceneMemory:
                 self._close_run()
         self._pending = {"line": line, "item": it, "small": small, "frame": frame_rect, "started": started,
                          "dur": 0.0, "auto": auto}
+
+    def _ticker(self, it, now: float) -> bool:
+        """¿Texto que se desplaza (una cinta que pasa, "AIBA's Trivia …")? Cada lectura es otro trozo de lo mismo:
+        no son frases de una cinemática. Si dos lecturas seguidas en el mismo sitio se solapan desplazadas (el
+        final de una es el principio de la otra), ese sitio se ignora un rato."""
+        recent = getattr(self, "_tick_recent", [])
+        blocked = getattr(self, "_tick_blocked", [])
+        recent = [(r, k, t) for r, k, t in recent if now - t < 3.0]
+        blocked = [(r, t) for r, t in blocked if t > now]
+        self._tick_blocked = blocked
+        rect, key = tuple(it.rect), _norm(it.key)
+        if any(_band(r, rect) for r, _ in blocked):
+            self._tick_recent = recent
+            return True
+        hit = any(_band(r, rect) and k != key and _scrolls(k, key) for r, k, _ in recent)
+        recent.append((rect, key, now))
+        self._tick_recent = recent[-20:]
+        if hit:
+            self._tick_blocked = blocked + [(rect, now + 30.0)]
+        return hit
 
     def auto_running(self) -> bool:
         """¿Las frases están pasando solas ahora mismo (una cinemática en marcha)?"""
@@ -446,6 +499,17 @@ class CutsceneMemory:
         en cuanto empieza a salir se reconoce la completa y su traducción sale entera de golpe, sin pasar por la
         traducción de un trozo. Devuelve cuántas se han borrado."""
         before = len(self.shots)
+        # lo que no es una frase de cinemática: la barra de controles y las cintas de texto que pasan
+        junk = {sid for sid, sh in self.shots.items() if _ui_junk(sh.key)}
+        items = list(self.shots.items())
+        for i, (sa, a) in enumerate(items):
+            for sb, b in items[i + 1:]:
+                if tuple(a.frame[2:]) == tuple(b.frame[2:]) and _band(a.rect, b.rect):
+                    na, nb = _norm(a.key), _norm(b.key)
+                    if _scrolls(na, nb) or _scrolls(nb, na):
+                        junk |= {sa, sb}
+        for sid in junk:
+            self._drop(sid)
         for sid in sorted(self.shots, key=lambda k: len(self.shots[k].key), reverse=True):
             if sid in self.shots:
                 self._absorb(sid)
@@ -471,6 +535,14 @@ class CutsceneMemory:
                 return self._absorb(oid)
             if not same_place(o.rect, s.rect):
                 continue
+            if ns != no and abs(len(ns) - len(no)) <= 3 and len(ns) >= MIN_CHARS \
+                    and SequenceMatcher(None, ns, no).ratio() >= 0.9:
+                # la misma frase con una letra mal leída ("Kagami!!!" / "Kagamil!!"): se queda la más vista
+                if (s.seen, s.shown) < (o.seen, o.shown):
+                    self._merge(sid, oid)
+                    return self._absorb(oid)
+                self._merge(oid, sid)
+                continue
             if ns == no:
                 # la misma frase leída dos veces con distintas marcas de color ("…familiar {with} it?"): el ruido
                 # del fondo a veces parece una palabra resaltada. Se queda la que tiene menos marcas.
@@ -485,6 +557,30 @@ class CutsceneMemory:
             if grows_into(o.key, s.key):      # la otra estaba a medio escribir
                 self._merge(oid, sid)
         return sid
+
+    def _drop(self, sid: str) -> None:
+        """Borra una frase guardada (y su recorte) y la quita de las cinemáticas."""
+        if self.shots.pop(sid, None) is None:
+            return
+        self._tpl.pop(sid, None)
+        self._masks.pop(sid, None)
+        self._hold.pop(sid, None)
+        if self.root is not None:
+            try:
+                (self.root / f"{sid}.png").unlink()
+            except OSError:
+                pass
+        runs = []
+        for r in self.runs:
+            nr = [x for x in r if x != sid]
+            if len(nr) >= 2 and nr not in runs:
+                runs.append(nr)
+        if runs != self.runs:
+            self._active = None
+            self.leads = {k: v for k, v in self.leads.items() if k.split("|") in runs}
+        self.runs = runs
+        self._run = [x for x in self._run if x != sid]
+        self._dirty = True
 
     def _merge(self, gone: str, keep: str) -> None:
         g, k = self.shots.pop(gone), self.shots[keep]

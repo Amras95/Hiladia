@@ -160,3 +160,34 @@ def test_bad_cached_button_translations_are_asked_again(tmp_path):
 
     cache.put_many(_cache_name(d), "en", "es", {"Check": "¡A ver!", "Options": "Opciones"})
     assert svc.cached(["Check", "Options"]) == {"Options": "Opciones"}
+
+
+def test_fixed_term_translation_goes_through_a_deepl_glossary(tmp_path):
+    """"Boss" → "Jefa": con el término congelado en <keep>, DeepL no puede ajustar la frase ("bajo Jefa"); con un
+    glosario de DeepL sí ("a las órdenes de la jefa")."""
+    from a11y.glossary import Glossary, GlossaryView
+    from a11y.translate import TranslationService
+
+    class S(_Session):
+        def post(self, url, json=None, **kw):
+            self.bodies.append(json)
+            if url.endswith("/v2/glossaries"):
+                return _Resp(201, {"glossary_id": "g-1"})
+            return _Resp(200, {"translations": [{"text": f"ES:{t}"} for t in json["text"]]})
+
+        def delete(self, *a, **kw):
+            return _Resp(204)
+
+    d = DeepLTranslator("k:fx")
+    d._session = S()
+    g = Glossary(tmp_path / "g.sqlite")
+    g.set_term("somnium", "Boss", "Jefa")
+    g.set_term("somnium", "Somnium", None)
+    svc = TranslationService(d, None, "en", "es", GlossaryView(g, "somnium"))
+    svc.translate(["Mr. Ryuki, you're working under Boss in the Somnium, right?"])
+    gloss, req = d._session.bodies[0], d._session.bodies[1]
+    assert "Boss\tJefa" in gloss["entries"] and gloss["source_lang"] == "en"
+    assert req["glossary_id"] == "g-1"
+    sent = req["text"][0]
+    assert "Boss" in sent and "<keep>Jefa</keep>" not in sent     # el término va tal cual: lo traduce el glosario
+    assert "<keep>Somnium</keep>" in sent                         # lo que no se traduce, sigue congelado

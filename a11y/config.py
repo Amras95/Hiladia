@@ -131,6 +131,8 @@ class OverlayConfig:
     show_in_streams: bool = False    # que las traducciones se vean en Discord, OBS, grabaciones y capturas
     subtitle_panel: str = "off"      # últimas frases traducidas, quietas a un lado: "off" | "left" | "right" | "bottom"
     subtitle_seconds: int = 15       # cuánto se queda cada frase en ese panel
+    quick_catch: bool = True         # sin panel: las frases que pasan demasiado rápido se quedan a un lado lo que
+                                     # haga falta para leerlas (más palabras, más tiempo)
 
 
 @dataclass

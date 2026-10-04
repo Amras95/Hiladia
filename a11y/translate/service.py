@@ -213,7 +213,17 @@ class TranslationService:
     def _translate_with(self, engine: Translator, missing: list[str], store: bool = True) -> dict[str, str]:
         prot = self._protector()
         xml = bool(getattr(engine, "supports_xml_keep", False))
-        prepared = [prot.prepare(t, xml=xml) if (prot or xml) else None for t in missing]
+        # traducciones fijas del jugador ("Boss" → "Jefa"): con un glosario de verdad (DeepL), el traductor las
+        # aplica con la gramática bien ("a las órdenes de la jefa"); si no, se "congelan" en la frase
+        fixed = {t: o for t, o in getattr(prot, "terms", {}).items() if o} if prot else {}
+        with_glossary = False
+        if fixed and hasattr(engine, "glossary_ready"):
+            try:
+                with_glossary = engine.glossary_ready(fixed, self.src, self.tgt)
+            except Exception:
+                with_glossary = False
+        prepared = [prot.prepare(t, xml=xml, skip_translated=with_glossary) if (prot or xml) else None
+                    for t in missing]
         to_send = [p.text if p else t for p, t in zip(prepared, missing)]
         if not xml:  # las marcas de resaltado ({palabra}) solo las entiende un traductor con XML (DeepL)
             to_send = [strip_highlights(t) for t in to_send]
@@ -280,8 +290,11 @@ class TranslationService:
                     self._queue.append(t)
             self._cond.notify()
         if self._thread is None:
+            # dos peticiones a la vez: con frases que pasan rápido, la buena llega antes de que se vayan
             self._thread = threading.Thread(target=self._upgrade_loop, name="upgrade", daemon=True)
             self._thread.start()
+            self._thread2 = threading.Thread(target=self._upgrade_loop, name="upgrade2", daemon=True)
+            self._thread2.start()
 
     def _upgrade_loop(self) -> None:
         while True:
@@ -290,7 +303,9 @@ class TranslationService:
                     self._cond.wait(0.5)
                 if self._stop:
                     return
-                batch = [self._queue.popleft() for _ in range(min(20, len(self._queue)))]
+                # lo más nuevo primero (lo que está ahora en pantalla) y en tandas pequeñas (llega antes); lo viejo
+                # (trozos que ya no se ven) espera
+                batch = [self._queue.pop() for _ in range(min(6, len(self._queue)))]
             try:
                 pairs = self._translate_with(self.translator, batch)
                 self._upgrade_backoff = 0.0
@@ -301,7 +316,7 @@ class TranslationService:
                 self._upgrade_blocked_until = time.monotonic() + self._upgrade_backoff
                 log.info("Mejora en segundo plano en pausa %.0f s: %s", self._upgrade_backoff, exc)
                 with self._cond:
-                    self._queue.extendleft(reversed(batch))
+                    self._queue.extend(reversed(batch))
                 continue
             except Exception:
                 log.exception("Error mejorando traducciones")
@@ -317,3 +332,6 @@ class TranslationService:
             self._cond.notify_all()
         if self._thread is not None:
             self._thread.join(2.0)
+        t2 = getattr(self, "_thread2", None)
+        if t2 is not None:
+            t2.join(2.0)

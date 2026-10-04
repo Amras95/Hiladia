@@ -993,6 +993,8 @@ class MainWindow(QMainWindow):
 
         o = self.cfg.overlay
         side = getattr(o, "subtitle_panel", "off")
+        if side == "off" and getattr(o, "quick_catch", True):
+            side = "auto"   # solo las frases que pasan demasiado rápido, en una franja libre
         if side == "off" or self.worker is None:
             if self.subtitles is not None:
                 self.subtitles.close()

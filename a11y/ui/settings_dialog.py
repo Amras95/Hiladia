@@ -456,6 +456,12 @@ class SettingsDialog(QDialog):
         self.subs_secs.setSuffix(" s")
         self.subs_secs.setValue(int(getattr(o, "subtitle_seconds", 15)))
         f.addRow("Cada frase se queda en el panel:", self.subs_secs)
+        self.quick = QCheckBox("Si una frase pasa demasiado rápido, dejar su traducción a un lado el tiempo de leerla")
+        self.quick.setChecked(bool(getattr(o, "quick_catch", True)))
+        self.quick.setToolTip("Sin panel de subtítulos: cuando una frase desaparece antes de que dé tiempo a leer su "
+                              "traducción, se queda en una zona libre de la pantalla: 1 s + 0,3 s por palabra "
+                              "(entre 2,5 y 12 s).")
+        f.addRow("", self.quick)
         return w
 
     def _community_tab(self) -> QWidget:
@@ -681,6 +687,7 @@ class SettingsDialog(QDialog):
         o.max_items = self.max_items.value()
         o.subtitle_panel = self.subs.currentData() or "off"
         o.subtitle_seconds = self.subs_secs.value()
+        o.quick_catch = self.quick.isChecked()
         for key, edit in self.hotkey_edits.items():
             seq = edit.keySequence().toString(QKeySequence.PortableText)
             if seq:

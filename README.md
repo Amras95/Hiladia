@@ -254,6 +254,14 @@ entera sin poder ocultar el overlay, «Mostrar en streams»…) la captura ve ta
 - una traducción nunca se mantiene sola: si la app solo ve su propio español (la frase se fue, te has ido a otra
   ventana), en unos segundos la quita y mira qué hay de verdad (si la frase sigue, vuelve al instante).
 
+**Frases que pasan demasiado rápido** (activado por defecto): si una frase de diálogo desaparece antes de que dé
+tiempo a leer su traducción, la traducción se queda en una franja libre de la pantalla (arriba si está libre) el tiempo
+que falte: **1 s + 0,3 s por palabra** (unas 200 palabras por minuto), entre 2,5 y 12 s. Si la frase se fue antes de
+traducirse, se traduce igual y sale ahí entera. Se puede quitar en *Ajustes → Apariencia*.
+
+**Traducciones fijas del glosario con DeepL** («Boss» → «Jefa»): se envían como glosario de DeepL, que ajusta la
+frase («a las órdenes de la jefa») en vez de meter la palabra tal cual («bajo Jefa»).
+
 **Panel de subtítulos** (*Ajustes → Apariencia*): las últimas frases traducidas se quedan un rato más, quietas a la
 derecha, a la izquierda o abajo, para leerlas con calma aunque el juego vaya muy rápido.
 
