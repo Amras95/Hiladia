@@ -246,6 +246,56 @@ def test_after_a_press_the_app_looks_under_its_own_translation(tmp_path):
     assert [d[0] for d in p._drop_own_output(read)] == [LINES["A"]]   # sigue la frase de debajo
     p.input_watch.last_press = now - 0.5             # ha pulsado después: debajo puede haber otra frase
     assert p._drop_own_output(read) == []            # se quita un momento para ver el texto del juego
+    assert p._take_dropped() == [LINES["A"]]          # y el overlay la quita ya, sin esperar a otra lectura
+
+
+def test_our_translation_does_not_keep_itself_alive_forever(tmp_path):
+    """La captura ve nuestra traducción y debajo ya no hay nada (otra ventana, la frase se fue sin pulsar): la app
+    no puede seguir creyendo que la frase sigue ahí solo porque ve su propio español."""
+    from a11y.layers.translation import OWN_KEEP
+
+    p = _pipeline(tmp_path, True)
+    st = TextStyle((20, 20, 24), (235, 235, 235), 34)
+    old = TranslatedItem(LINES["A"], LINES["A"], SPANISH["A"], RECT, st, role="dialogue")
+    p._translations[LINES["A"]] = SPANISH["A"]
+    p._last_items = [old]
+    now = time.monotonic()
+    p._note_drawn([old], now - OWN_KEEP - 1.0)
+    p._read_at[LINES["A"]] = now - OWN_KEEP - 1.0
+    assert p._drop_own_output([(SPANISH["A"], RECT, st)]) == []
+    assert p._take_dropped() == [LINES["A"]] and p._last_small is None   # fuera, y se mira qué hay de verdad
+
+
+def test_a_press_rereads_even_if_our_translation_hides_the_change(tmp_path):
+    p = _pipeline(tmp_path, True)
+    now = time.monotonic()
+    p._drawn_at = {LINES["A"]: now - 1.0}
+    assert not p._pressed_under_us()                 # nadie ha pulsado desde que se puso
+    p.input_watch.last_press = now - 0.5
+    assert p._pressed_under_us()                     # ha pulsado: la frase nueva puede estar debajo, se lee
+    assert not p._pressed_under_us()                 # una vez por pulsación
+    p.filter_own_output, p._overlay_in_capture = False, 0.0
+    p.input_watch.last_press = time.monotonic()
+    assert not p._pressed_under_us()                 # si la captura no nos ve, el cambio ya se ve solo
+
+
+def test_overlay_removes_what_the_pipeline_drops_right_away():
+    from PySide6.QtWidgets import QApplication
+
+    from a11y.config import OverlayConfig
+    from a11y.layers.translation import StepResult
+    from a11y.ui.overlay import InplaceOverlay
+
+    QApplication.instance() or QApplication([])
+    ov = InplaceOverlay(OverlayConfig(mode="inplace"))
+    st = TextStyle((20, 20, 24), (235, 235, 235), 34)
+    it = TranslatedItem(LINES["A"], LINES["A"], SPANISH["A"], RECT, st, role="dialogue")
+    ov.update_result(StepResult(items=[it]))
+    assert LINES["A"] in ov.entries
+    ov.update_result(StepResult(items=[], changed=False))   # imagen "quieta": antes se quedaba para siempre
+    assert LINES["A"] in ov.entries
+    ov.update_result(StepResult(items=[], changed=False, drop=[LINES["A"]]))
+    assert LINES["A"] not in ov.entries
 
 
 def _ov(a, b):

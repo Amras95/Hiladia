@@ -208,6 +208,9 @@ class OverlayBase(QWidget):
             self.clear()  # el jugador está en otra ventana
             return
         now = time.monotonic()
+        for k in getattr(result, "drop", ()) or ():
+            if k in self.entries:   # el pipeline sabe que ya no vale (aunque la imagen parezca quieta): fuera ya
+                self._fade_out(k, now)
         on_screen = {it.key for it in result.items}
         for it in result.items:
             if it.translation is None:

@@ -239,7 +239,9 @@ entera sin poder ocultar el overlay, «Mostrar en streams»…) la captura ve ta
 - la próxima vez que pase la cinemática la traducción va **encima**, desde las primeras letras, y se mantiene lo
   que la frase duró en pantalla la otra vez (debajo de nuestra traducción ya no se puede ver el inglés), hasta que
   sale la siguiente;
-- si pulsas un botón para avanzar, la app quita un instante su traducción para ver la frase nueva que hay debajo.
+- si pulsas un botón para avanzar, la app quita un instante su traducción para ver la frase nueva que hay debajo;
+- una traducción nunca se mantiene sola: si la app solo ve su propio español (la frase se fue, te has ido a otra
+  ventana), en unos segundos la quita y mira qué hay de verdad (si la frase sigue, vuelve al instante).
 
 **Panel de subtítulos** (*Ajustes → Apariencia*): las últimas frases traducidas se quedan un rato más, quietas a la
 derecha, a la izquierda o abajo, para leerlas con calma aunque el juego vaya muy rápido.

@@ -204,6 +204,7 @@ class StepResult:
     capture_method: str = ""  # cómo se leyó el juego: "wgc", "screen", "printwindow"
     live_note: str = ""       # por qué no hay traducción en directo (vacío = disponible o desactivada)
     upgrade_error: str = ""   # por qué no llega la traducción del traductor elegido (se ve la rápida)
+    drop: list[str] = field(default_factory=list)  # traducciones que hay que quitar YA (aunque la imagen no cambie)
 
 
 # Números sueltos ("3 keys") cambian el sentido; un dígito dentro de una palabra ("Ga1lery") es ruido del OCR
@@ -211,6 +212,7 @@ GROW_QUIET = 0.9   # s sin crecer para dar por terminada una frase que se estaba
 NEW_QUIET = 0.5    # s que tiene que llevar una frase nueva en pantalla (texto que pasa solo) antes de traducirla
 QUIET_INPUT = 2.5  # s sin pulsar nada: el texto que se escribe ahora no lo ha pedido el jugador (cinemática)
 LIVE_EVERY = 1.2   # s: como mucho una traducción provisional así de a menudo por frase que se escribe
+OWN_KEEP = 8.0     # s que se mantiene una traducción que la captura ve encima de su frase sin volver a ver la frase
 _NUMBERS = re.compile(r"(?<![^\W\d_])\d+(?![^\W\d_])")
 
 
@@ -817,6 +819,9 @@ class TranslationPipeline:
         self._overlay_in_capture = 0.0            # cuándo se vio por última vez nuestra traducción en la captura
         self._drawn_at: dict[str, float] = {}     # clave -> desde cuándo está puesta su traducción
         self._drawn_boxes: dict[str, tuple] = {}  # clave -> (dónde se dibujó, al lado?, última vez)
+        self._read_at: dict[str, float] = {}      # clave -> última vez que el OCR leyó la frase original
+        self._dropped: list[str] = []             # traducciones que el overlay tiene que quitar ya
+        self._press_seen = 0.0                    # última pulsación por la que ya se volvió a leer
         self._cine_prev: set = set()
         self._cine_since = 0.0
         self._mark_memo: dict[str, tuple] = {}    # texto sin marcas -> (clave con marcas, colores)
@@ -1010,30 +1015,50 @@ class TranslationPipeline:
         """La captura está viendo nuestras propias traducciones (pasa con algunos juegos y modos de pantalla
         completa, o con «Mostrar en streams»). Lo que se lee en español es nuestro: no se vuelve a traducir (si
         no, se "traduciría" una y otra vez, cada vez distinto y con otra letra). La frase original sigue debajo, así
-        que su traducción se queda puesta como estaba."""
+        que su traducción se queda puesta como estaba... pero no a ciegas para siempre: como debajo no se ve nada,
+        nuestra traducción se mantendría sola (la captura la ve, la app cree que la frase sigue, la vuelve a poner).
+        Se quita (y se mira qué hay debajo) si el jugador ha pulsado algo desde que se puso, si era una frase de
+        cinemática que ya terminó o si lleva OWN_KEEP s sin verse la frase original."""
+        now = time.monotonic()
         drawn = [it for it in self._last_items if it.translation and it.translation != it.key]
         own = [d for d in detected if self._is_own_output(d[0])
                or (any(_rect_overlap(it.rect, d[1]) > 0.4 for it in drawn)
                    and already_in(plain_text(d[0]), self.cfg.target_lang, self.cfg.source_lang))]
+        for d in detected:
+            if d not in own:
+                self._read_at[normalize(d[0])] = now   # el texto del juego, visto de verdad
+        if len(self._read_at) > 600:
+            self._read_at = {k: t for k, t in self._read_at.items() if now - t < 60}
         if not own:
             return detected
-        self._overlay_in_capture = time.monotonic()
+        self._overlay_in_capture = now
         out = [d for d in detected if d not in own]
         have = {normalize(d[0]) for d in out}
         watch = self.input_watch
-        now = time.monotonic()
         for it in self._last_items:
-            if it.instant and it.key not in (self._cine_hits or {}):
-                continue   # frase de cinemática que ya ha terminado (lo que se lee ahí es solo nuestro español)
-            if (watch is not None and getattr(watch, "available", False)
-                    and watch.pressed_since(self._drawn_at.get(it.key, now))):
-                # el jugador ha pulsado desde que se puso: debajo puede haber ya otra frase. Se quita un momento
-                # para ver el texto del juego (si sigue siendo la misma, vuelve a ponerse al instante, de la caché)
+            if it.key in have or not any(_rect_overlap(it.rect, d[1]) > 0.4 for d in own):
                 continue
-            if it.key not in have and any(_rect_overlap(it.rect, d[1]) > 0.4 for d in own):
+            seen = max(self._read_at.get(it.key, 0.0), self._drawn_at.get(it.key, now))
+            if it.instant and it.key not in (self._cine_hits or {}):
+                pass   # frase de cinemática que ya ha terminado (lo que se lee ahí es solo nuestro español)
+            elif (watch is not None and getattr(watch, "available", False)
+                    and watch.pressed_since(self._drawn_at.get(it.key, now))):
+                pass   # el jugador ha pulsado desde que se puso: debajo puede haber ya otra frase
+            elif now - seen > OWN_KEEP:
+                pass   # hace mucho que no se ve la frase original: ya no se sabe si sigue ahí
+            else:
                 out.append((it.key, it.rect, it.style))
                 have.add(it.key)
+                continue
+            # Se quita YA (el overlay no esperaría: la imagen, tapada por nuestra traducción, parece quieta) y se
+            # vuelve a leer: si la frase sigue siendo la misma, su traducción vuelve al instante (de la caché)
+            self._dropped.append(it.key)
+            self._last_small = None
         return out
+
+    def _take_dropped(self) -> list[str]:
+        out, self._dropped = self._dropped, []
+        return list(dict.fromkeys(out))
 
     def _track_growth(self, keys: list[str], detected, now: float) -> set[str]:
         """Frases que se están escribiendo ("Anoche me" → "Anoche me fui a" → "Anoche me fui a dormir"): mientras
@@ -1095,6 +1120,21 @@ class TranslationPipeline:
         """La imagen actual pasa a ser la referencia (se acaba de leer con el OCR)."""
         self._last_small = getattr(self, "_pending_small", None)
         self._last_ocr = time.monotonic()
+
+    def _pressed_under_us(self) -> bool:
+        """Si la captura ve nuestra traducción, la frase nueva que sale debajo al pulsar no cambia la imagen (está
+        tapada): una pulsación desde que se puso algo obliga a leer otra vez (una vez por pulsación)."""
+        watch = self.input_watch
+        if watch is None or not getattr(watch, "available", False) or not self._drawn_at:
+            return False
+        now = time.monotonic()
+        if not self._sees_self(now):
+            return False
+        since = max(self._press_seen, min(self._drawn_at.values()))
+        if watch.pressed_since(since):
+            self._press_seen = now
+            return True
+        return False
 
     def _refresh_due(self) -> bool:
         ms = getattr(self.cfg, "refresh_ms", 0)
@@ -1353,7 +1393,7 @@ class TranslationPipeline:
                 if it.key in upgraded:
                     it.translation = upgraded[it.key]
                     it.provisional = False
-        changed = self._frame_changed(frame) or self._refresh_due()
+        changed = self._frame_changed(frame) or self._refresh_due() or self._pressed_under_us()
         cur = getattr(self, "_pending_small", None)
         prev_step, self._step_small = getattr(self, "_step_small", None), cur
         # ¿Está quieta la pantalla desde la comprobación anterior? Entonces lo que se lea ya es definitivo
@@ -1394,7 +1434,8 @@ class TranslationPipeline:
             self._offline_step(time.monotonic())   # pantalla quieta: se aprovecha para repasar cinemáticas
             return StepResult(learned=learned, live_note=self.live_note, items=list(self._last_items),
                               upgrade_error=self.service.upgrade_error, source_rect=frame.source_rect, changed=False,
-                              requests=self.service.stats.requests, improving=self.service.pending_upgrades)
+                              requests=self.service.stats.requests, improving=self.service.pending_upgrades,
+                              drop=self._take_dropped())
 
         result = StepResult(source_rect=frame.source_rect, changed=changed, live_note=self.live_note,
                             capture_method=getattr(self.grabber, "using", ""),
@@ -1543,6 +1584,7 @@ class TranslationPipeline:
                 log.debug("Memoria de cinemáticas: fallo al aprender", exc_info=True)
         self._note_drawn(result.items, tnow)
         self._last_items = result.items
+        result.drop = [k for k in self._take_dropped() if k not in {it.key for it in result.items}]
         return result
 
     def _note_drawn(self, items: list, now: float) -> None:
@@ -1710,6 +1752,7 @@ class TranslationPipeline:
             # Frase de la cinemática que ya ha terminado: se quita ya. Si la captura nos ve, debajo de nuestra
             # traducción no se ve si el juego cambió (la imagen parece quieta): se vuelve a leer lo que hay.
             self._last_items = [it for it in self._last_items if not (it.instant and it.key in released)]
+            self._dropped.extend(released)
             self._last_small = None
         if not self._cine_hits:
             return None   # sin frases reconocidas: lectura normal
@@ -1726,7 +1769,8 @@ class TranslationPipeline:
         self._last_items = items
         return StepResult(items=items, changed=True, source_rect=frame.source_rect, live_note=self.live_note,
                           capture_method=getattr(self.grabber, "using", ""), frame_rect=frame_rect,
-                          requests=self.service.stats.requests, improving=self.service.pending_upgrades)
+                          requests=self.service.stats.requests, improving=self.service.pending_upgrades,
+                          drop=[k for k in self._take_dropped() if k not in {it.key for it in items}])
 
     def _with_cine(self, items: list[TranslatedItem]) -> list[TranslatedItem]:
         """Las frases reconocidas de la cinemática, enteras, en lugar de lo que haya en su sitio."""
