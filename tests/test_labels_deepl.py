@@ -130,3 +130,16 @@ def test_upgrade_error_is_visible():
         time.sleep(0.02)
     svc.close()
     assert "falta la clave" in svc.upgrade_error
+
+
+def test_deepl_translates_buttons_without_the_dialogue_as_context():
+    """Con el diálogo como contexto, el modelo mezclaba la frase de antes con el botón ("Space" → "¡Responde!",
+    "Investigation" → "¿Quieres ver la guía? Investigación")."""
+    d = DeepLTranslator("k:fx")
+    d._session = _Session()
+    d.translate_many(["Would you like to view the tutorial before we start?"], "en", "es")
+    out = d.translate_many(["Investigation", "Inspecting people and objects will progress the story."], "en", "es")
+    assert out == ["ES:Investigation", "ES:Inspecting people and objects will progress the story."]
+    dialogue, buttons = d._session.bodies[1], d._session.bodies[2]
+    assert "context" in dialogue and dialogue["text"] == ["Inspecting people and objects will progress the story."]
+    assert "context" not in buttons and buttons["text"] == ["Investigation"]

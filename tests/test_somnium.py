@@ -49,3 +49,56 @@ def test_second_line_alone_is_absorbed_by_the_whole_sentence(tmp_path):
     mem.consolidate()
     assert part not in {s.key for s in mem.shots.values()}
     assert mem.runs == [[shot_id("x" * 20), shot_id(whole)]]
+
+
+def test_sentence_read_with_and_without_noisy_colours_still_gets_translated(tmp_path):
+    """Una lectura ve "{am I}" de color y la siguiente no: antes la versión elegida nunca llegaba a "estable" y
+    se quedaba sin traducir para siempre."""
+    from a11y.config import TranslationConfig
+    from a11y.layers.translation import TranslationPipeline
+    from a11y.translate import TranslationCache, TranslationService
+    from tests.test_core import FakeGrabber, FakeOcr, FakeTranslator, line, noise
+
+    a, b = "Where {am I} right now?", "Where am I right now?"
+    ocr = FakeOcr([[line(t, 10, 10)] for t in (a, b, b, a, b, b)])
+    p = TranslationPipeline(FakeGrabber([noise(i) for i in range(6)]), ocr,
+                            TranslationService(FakeTranslator(), TranslationCache(tmp_path / "c.sqlite"), "en", "es"),
+                            TranslationConfig(ignore_dimmed=False, stability_passes=2))
+    results = [p.step() for _ in range(6)]
+    assert results[-1].items[0].translation is not None
+    keys = {r.items[0].key for r in results[2:]}
+    assert len(keys) == 1   # siempre la misma clave: la traducción no cambia sin parar
+
+
+def test_hint_bar_is_split_into_actions_and_key_names_are_not_translated():
+    import numpy as np
+    from a11y.layers.translation import is_key_name, split_hint_row
+
+    img = np.zeros((1080, 1920, 3), np.uint8)
+    row = OcrLine("Controls AlW Move Cursor O / -- Move Camera Space Check", 100, 990, 700, 40)
+    assert [p.text for p in split_hint_row(img, row)] == ["Controls", "Move Cursor", "Move Camera", "Check"]
+    assert [p.text for p in split_hint_row(img, OcrLine("SpaceCheck", 800, 990, 140, 30))] == ["Check"]
+    for keep in ("A Strange Tale", "HP 120/120", "Where am I...?", "Converge Chapter 0", "You can freely move the"):
+        assert [p.text for p in split_hint_row(img, OcrLine(keep, 0, 0, 400, 30))] == [keep]
+    assert is_key_name("Space") and is_key_name("[Esc]") and not is_key_name("Check")
+
+
+def test_conversation_log_entries_are_not_merged():
+    names = [OcrLine("Host", 289, 33, 78, 33), OcrLine("Boss", 292, 107, 73, 33), OcrLine("Boss", 292, 144, 73, 33)]
+    texts = [OcrLine("All right, let's keep going! Next question!", 430, 33, 700, 36),
+             OcrLine("In Indian mythology, what is the name of the", 430, 70, 700, 36),
+             OcrLine("Just press the button already....", 430, 107, 600, 36),
+             OcrLine("You see that button on the table, right?", 430, 144, 650, 36)]
+    out = sorted(p.text for p in group_lines(names + texts))
+    assert out == sorted(["Host", "Boss", "Boss",
+                          "All right, let's keep going! Next question! In Indian mythology, what is the name of the",
+                          "Just press the button already....", "You see that button on the table, right?"])
+
+
+def test_words_glued_by_the_ocr_are_split_but_names_are_not():
+    from a11y.ocr.grouping import fix_glued_words
+
+    assert fix_glued_words("Just pressthe button already.") == "Just press the button already."
+    assert fix_glued_words("OptionsandLook") == "Options and Look"
+    for keep in ("Kaname Date", "Somnium", "Ryuki", "Investigation", "THE SOMNIUM FILES nirvanA Initiative"):
+        assert fix_glued_words(keep) == keep

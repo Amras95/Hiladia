@@ -175,12 +175,12 @@ class DeepLTranslator(Translator):
     def available(cls) -> bool:
         return importlib.util.find_spec("requests") is not None
 
-    def _body(self, texts: list[str], src: str, tgt: str, level: str) -> dict:
+    def _body(self, texts: list[str], src: str, tgt: str, level: str, context: bool = True) -> dict:
         body: dict = {"text": texts, "target_lang": _DEEPL_TARGET.get(tgt, tgt.upper()),
                       "tag_handling": "xml", "ignore_tags": ["keep"]}
         if src and src != "auto":
             body["source_lang"] = _DEEPL_SOURCE.get(src, src.split("-")[0].upper())
-        if level in ("full", "context") and self._context:
+        if context and level in ("full", "context") and self._context:
             body["context"] = " ".join(self._context)
         if level == "full":
             body["model_type"] = "prefer_quality_optimized"
@@ -188,7 +188,28 @@ class DeepLTranslator(Translator):
                 body["custom_instructions"] = DEEPL_INSTRUCTIONS
         return body
 
+    @staticmethod
+    def _is_label(text: str) -> bool:
+        """Botón, rótulo o acción ("Check", "Investigation", "Skip Page"): sin el diálogo como contexto, porque
+        el modelo lo mezcla con la frase de antes ("Space" → "¡Responde!", "Investigation" → "¿Quieres ver la
+        guía? Investigación")."""
+        plain = re.sub(r"</?keep>", "", text).strip()
+        return len(plain.split()) <= 3 and not re.search(r"[.!?…]$", plain)
+
     def translate_many(self, texts: list[str], src: str, tgt: str) -> list[str]:
+        labels = [i for i, t in enumerate(texts) if self._is_label(t)]
+        if not labels or not self._context:
+            return self._request(texts, src, tgt, context=not labels)
+        rest = [i for i in range(len(texts)) if i not in set(labels)]
+        out: list[str] = [""] * len(texts)
+        if rest:
+            for i, t in zip(rest, self._request([texts[i] for i in rest], src, tgt, context=True)):
+                out[i] = t
+        for i, t in zip(labels, self._request([texts[i] for i in labels], src, tgt, context=False)):
+            out[i] = t
+        return out
+
+    def _request(self, texts: list[str], src: str, tgt: str, context: bool) -> list[str]:
         import requests
 
         if not self.api_key:
@@ -199,7 +220,7 @@ class DeepLTranslator(Translator):
         while True:
             level = self.LEVELS[self._level]
             try:
-                r = self._session.post(f"https://{host}/v2/translate", json=self._body(texts, src, tgt, level),
+                r = self._session.post(f"https://{host}/v2/translate", json=self._body(texts, src, tgt, level, context),
                                        timeout=10, headers={"Authorization": f"DeepL-Auth-Key {self.api_key}"})
             except requests.RequestException as exc:
                 raise TranslationError(f"DeepL: {exc}") from exc

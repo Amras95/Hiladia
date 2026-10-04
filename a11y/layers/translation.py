@@ -18,7 +18,7 @@ import numpy as np
 from ..capture import Frame, Grabber
 from ..config import TranslationConfig
 from ..ocr import CJK_LANGS, OcrEngine, filter_lines, group_lines, keep_paragraph, normalize
-from ..ocr.grouping import _is_label as is_label, new_sentence, strip_keycap
+from ..ocr.grouping import _is_label as is_label, fix_glued_words, new_sentence, strip_keycap
 from .langguess import already_in, foreign_script, unknown_ratio
 from .speech import is_dialogue
 from ..translate import TranslationError, TranslationService
@@ -432,6 +432,8 @@ def _keycap_rows(img: np.ndarray, left: float, right: float, y: float, h: float)
     return float(y0 + best[0]), float(best[1] - best[0])
 
 
+_ASIAN_PUNCT = str.maketrans({"《": "«", "》": "»", "〈": "«", "〉": "»", "，": ", ", "：": ": ", "！": "!", "？": "?",
+                              "（": "(", "）": ")", "「": "«", "」": "»"})
 _CHEVRONS = " <>‹›«»"
 
 
@@ -606,6 +608,8 @@ def attach_edge_icons(img: np.ndarray, lines: list) -> list:
                 and min(o.y + o.h, a.y + a.h) - max(o.y, a.y) > 0.4 * h]
         letter = next((o.text.strip().upper() for o in tiny if o.text.strip().isalnum() and o.x < right), None) \
             or _read_key(img, left, right, a.y, a.h)
+        if letter == "*" and re.search(r"[.!?…][\"'”»)]*$", t):
+            continue  # tras una frase ya terminada, un icono sin letra es la flecha de "continuar", no una tecla
         punct = next((o.text.strip() for o in tiny if o.text.strip() and not o.text.strip().isalnum()
                       and o.x >= right - 2), "")
         end = right
@@ -654,6 +658,106 @@ def _word_segments(ink_cols: np.ndarray, min_gap: int) -> list[list[int]]:
     return segs
 
 
+KEY_NAMES = {"space", "spacebar", "enter", "return", "esc", "escape", "tab", "shift", "ctrl", "control", "alt",
+             "backspace", "del", "delete", "ins", "insert", "home", "end", "pgup", "pgdn", "pageup", "pagedown",
+             "lmb", "rmb", "mmb", "caps", "capslock", "win", "cmd"} | {f"f{i}" for i in range(1, 13)}
+_GLUED_KEY = re.compile(r"^(Space|Enter|Tab|Esc|Shift|Ctrl|Alt|Backspace|F1[0-2]|F[1-9])(?=[A-Z][a-z])")
+_WASD = re.compile(r"^(?=.*[l1|])[AWSDlI1|]{1,4}$")   # el icono de WASD leído como letras sueltas ("AlW", "Al")
+_WASD_PLAIN = {"W", "AW", "ASD", "WSD", "WASD", "AWSD"}
+_ICON_MIX = re.compile(r"^[A-Z][a-z]?[A-Z][a-z]?$")   # "AlW", "AlSp", "AlS": mayúsculas y minúsculas sin sentido
+_REAL_SHORT = {"a", "i", "ok", "no", "go", "up", "on", "tv", "hp", "mp", "sp", "ex", "vs", "pc", "me", "my", "it",
+               "is", "be", "do", "we", "us", "to", "of", "in", "or", "an", "so", "id"}
+
+
+def is_key_name(text: str) -> bool:
+    """¿Es solo el nombre de una tecla ("Space", "[Esc]", "Ctrl", "F1")? Eso no se traduce."""
+    t = text.strip().strip("[]()<>").strip().lower()
+    return t in KEY_NAMES
+
+
+def _junk_token(tok: str) -> bool:
+    """Lo que el OCR lee de un icono de tecla o de ratón en una barra de controles: "AlW", "O", "/", "--", la
+    tecla "Space"... (no es una palabra que traducir)."""
+    t = tok.strip()
+    if not t:
+        return True
+    if t.isdigit():
+        return False                             # "Chapter 0": el número es parte del título
+    if not any(c.isalpha() for c in t) or is_key_name(t):
+        return True
+    if len(t) <= 4 and (_WASD.match(t) or t in _WASD_PLAIN
+                        or (_ICON_MIX.match(t) and any(c.islower() for c in t))):
+        return True
+    return len(t) <= 2 and t.isupper() and t.lower() not in _REAL_SHORT   # "O", "D": la letra de un icono
+
+
+def split_hint_row(img: np.ndarray, line) -> list:
+    """Barra de controles ("[F1] Controls [WASD] Move Cursor [ratón]/[flechas] Move Camera [Espacio] Check"): el
+    OCR la lee como una sola línea con los iconos convertidos en letras sin sentido. Se parte en las acciones
+    ("Controls", "Move Cursor", "Move Camera", "Check"), cada una en su sitio, y los iconos se quedan como están
+    (ni se traducen ni se tapan). Si la línea no es una barra así, se devuelve tal cual."""
+    if line.icons or line.highlights:
+        return [line]
+    text = _GLUED_KEY.sub(r"\1 ", line.text.strip())
+    tokens = text.split()
+    if len(tokens) < 2 or any(t[-1:] in ".!?…;," for t in tokens):
+        return [line]
+    junk = [_junk_token(t) for t in tokens]
+    if not any(junk) or all(junk):
+        return [line]
+    groups, cur = [], []
+    for i, j in enumerate(junk):
+        if j:
+            if cur:
+                groups.append(cur)
+            cur = []
+        else:
+            cur.append(i)
+    if cur:
+        groups.append(cur)
+    if len(groups) < 2 and not any(j and any(c.isalpha() for c in t) for t, j in zip(tokens, junk)):
+        return [line]   # "HP 120/120": un número al lado, no iconos
+    # cada acción: corta (≤ 3 palabras) y empezando en mayúscula; si no, es una frase normal
+    if any(len(g) > 3 or not (tokens[g[0]][:1].isupper() or tokens[g[0]].isdigit()) for g in groups):
+        return [line]
+    # dónde está cada palabra: por los huecos de tinta si cuadran con las palabras; si no, por proporción
+    pos = None
+    H, W = img.shape[:2]
+    ya, yb = max(0, int(line.y)), min(H, int(line.y + line.h))
+    xa, xb = max(0, int(line.x)), min(W, int(line.x + line.w))
+    if yb - ya >= 6 and xb - xa >= 20:
+        band = img[ya:yb, xa:xb, :3].astype(np.float32)
+        bg = np.median(band.reshape(-1, 3), axis=0)
+        ink = np.linalg.norm(band - bg, axis=2) > 70
+        segs = _word_segments(ink.mean(axis=0) > 0.02, max(3, int(0.22 * (yb - ya))))
+        if len(segs) == len(tokens):
+            pos = [(xa + a, xa + b) for a, b in segs]
+    if pos is None:
+        total, at, pos = max(1, len(text)), 0, []
+        for t in tokens:
+            i = text.index(t, at)
+            pos.append((line.x + line.w * i / total, line.x + line.w * (i + len(t)) / total))
+            at = i + len(t)
+    out = []
+    for g in groups:
+        x0, x1 = pos[g[0]][0], pos[g[-1]][1]
+        part = " ".join(tokens[i] for i in g)
+        out.append(type(line)(part, x0, line.y, max(1.0, x1 - x0), line.h, line.confidence, line.bg, line.fg,
+                              [], [], line.skew, line.persp))
+    return out
+
+
+_FILLER = {"the", "a", "an", "and", "or", "but", "of", "to", "in", "on", "at", "by", "for", "with", "from", "is",
+           "am", "are", "was", "were", "be", "been", "will", "would", "can", "could", "do", "does", "did", "it", "its",
+           "i", "you", "he", "she", "we", "they", "me", "him", "her", "us", "them", "my", "your", "this", "that",
+           "these", "those", "there", "here", "what", "when", "where", "who", "how", "just", "so", "not", "no",
+           "yes", "oh", "if", "as", "up", "out", "again", "now", "then", "too", "very", "all", "show", "okay"}
+
+
+def _strip_word(tok: str) -> str:
+    return tok.strip(".,;:!?…'\"“”«»()[]{}《》").lower()
+
+
 def mark_highlights(img: np.ndarray, line):
     """Palabras de otro color en una frase ("…the information we've gathered…", con "information" en naranja):
     se marcan entre {llaves} y se guarda su color, para que la traducción (DeepL conserva las marcas) las
@@ -681,15 +785,29 @@ def mark_highlights(img: np.ndarray, line):
         segs[k:k + 2] = [[segs[k][0], segs[k + 1][1]]]
     if len(segs) != len(words):
         return line
-    colors = []
+    colors, even = [], []
     for s0, s1 in segs:
         px = band[:, s0:s1][ink[:, s0:s1]]
-        colors.append(np.median(px, axis=0) if px.size else bg)
+        c = np.median(px, axis=0) if px.size else bg
+        colors.append(c)
+        # una palabra de color de verdad es de un color uniforme; el fondo que se cuela (texto sobre un fondo
+        # animado o semitransparente) da una mezcla
+        even.append(bool(px.size) and float((np.linalg.norm(px - c, axis=1) < 45).mean()) >= 0.4)
     allpx = band[ink]
     if allpx.size == 0:
         return line
     main = np.median(allpx, axis=0)
-    hot = [float(np.linalg.norm(c - main)) > 70 for c in colors]
+    hot = [float(np.linalg.norm(c - main)) > 70 and e for c, e in zip(colors, even)]
+    # tramos resaltados formados solo por palabras de relleno ("{and}", "{the}", "{you can}"): ruido del fondo
+    run: list[int] = []
+    for k in range(len(hot) + 1):
+        if k < len(hot) and hot[k]:
+            run.append(k)
+            continue
+        if run and all(_strip_word(tokens[words[r]]) in _FILLER for r in run):
+            for r in run:
+                hot[r] = False
+        run = []
     if not any(hot) or all(hot):
         return line
     out, spans, open_c = [], [], None
@@ -832,7 +950,7 @@ class TranslationPipeline:
         self._press_seen = 0.0                    # última pulsación por la que ya se volvió a leer
         self._cine_prev: set = set()
         self._cine_since = 0.0
-        self._mark_memo: dict[str, tuple] = {}    # texto sin marcas -> (clave con marcas, colores)
+        self._mark_memo: dict[str, dict] = {}     # texto sin marcas -> versión elegida y veces leída cada una
         self._memory = None                      # LineMemory: frases de este juego vistas otras veces
         self._recalled: dict[str, tuple[str, float]] = {}  # trozo a medio escribir -> (traducción, progreso)
         self._mouths = None
@@ -1305,8 +1423,13 @@ class TranslationPipeline:
             st1 = sample_style(img, line.x, line.y, line.w, line.h, 1)
             line.bg, line.fg = st1.bg, st1.fg
         lines = [ln for ln in (_strip_chevrons(ln, img) for ln in lines) if ln.text.strip()]
+        if not self.cjk:
+            for ln in lines:   # 《Options》 (comillas asiáticas en un juego en inglés): el traductor entiende «Options»
+                ln.text = ln.text.translate(_ASIAN_PUNCT)
+                ln.text = fix_glued_words(ln.text, self.cfg.source_lang)   # "pressthe" -> "press the"
         lines = join_inline_icons(img, lines)   # "Pulsa [Q] para…": la frase partida por el icono, entera
         lines = attach_edge_icons(img, lines)   # "…con [Q]," al final de la línea
+        lines = [part for ln in lines for part in split_hint_row(img, ln)]   # barras de controles: cada acción
         lines = [mark_highlights(img, ln) for ln in lines]   # palabras en otro color: {information}
         out = []
         self._dbg_skip = []
@@ -1495,7 +1618,11 @@ class TranslationPipeline:
             detected = [(it.key, it.rect, it.style) for it in self._last_items]
             self._seen = {k: max(v + 1, self.cfg.stability_passes) for k, v in self._seen.items()}
 
-        keys = self._stable_marks(self._reuse_moved([normalize(d[0]) for d in detected], detected), detected)
+        read = [normalize(d[0]) for d in detected]
+        keys = self._stable_marks(self._reuse_moved(read, detected), detected)
+        for r, k in zip(read, keys):
+            if k != r:   # se usa otra versión de la misma frase: cuenta como leída igual de veces (si no, nunca se
+                self._seen[k] = max(self._seen.get(k, 0), self._seen.get(r, 0))   # daría por estable)
         self._stable_style(keys, detected)
         cine_keys = self._cine_keys(keys, detected)
         if self.glossary is not None:
@@ -1503,6 +1630,9 @@ class TranslationPipeline:
             if self.glossary.version != self._glossary_version:
                 self._glossary_version = self.glossary.version
                 self._translations.clear()  # se retraduce con los términos protegidos (la caché sigue valiendo)
+        for k in keys:
+            if k not in self._translations and is_key_name(plain_text(k)):
+                self._translations[k] = k   # el nombre de una tecla ("Space", "[Esc]"): ni se traduce ni se tapa
         for k in keys:
             if k not in self._translations and already_in(plain_text(k), self.cfg.target_lang, self.cfg.source_lang):
                 self._translations[k] = k   # ya está en español: ni se traduce ni se tapa
@@ -1893,22 +2023,30 @@ class TranslationPipeline:
     def _stable_marks(self, keys: list[str], detected) -> list[str]:
         """La misma frase siempre con la misma clave, aunque una lectura vea las palabras de color o la letra de la
         tecla y la siguiente no (fondo animado, texto que parpadea…). Si no, cada lectura sería "otra" frase con
-        otra traducción, y la traducción cambiaría sin parar. Vale la versión con más información que se haya
-        visto ("{information}" mejor que "information", "[Q]" mejor que "[*]")."""
+        otra traducción, y la traducción cambiaría sin parar.
+
+        Vale la versión que más veces se ha leído (un color de verdad sale casi siempre; el ruido del fondo, de vez
+        en cuando y cada vez en otra palabra). Para cambiar de versión, la nueva tiene que haberse leído claramente
+        más veces. A igualdad, la que tiene más información ("{information}", "[Q]" mejor que "[*]")."""
         out = []
         for k, (_, _r, st) in zip(keys, detected):
             base = _MARKER.sub("[*]", plain_text(k))
             info = k.count("{") + sum(1 for m in _MARKER.findall(k) if m != "[*]")
             memo = self._mark_memo.get(base)
-            if memo is None or info > memo[2]:
-                if info or memo is None:
-                    self._mark_memo[base] = (k, list(st.highlights) if st is not None else [], info)
-                out.append(k)
-                continue
-            key, colors, _ = memo
-            if st is not None and colors and not st.highlights:
+            if memo is None:
+                memo = self._mark_memo[base] = {"chosen": k, "seen": {}}
+            seen = memo["seen"]
+            got = seen.get(k)
+            seen[k] = (got[0] + 1 if got else 1, list(st.highlights) if st is not None else [], info)
+            chosen = memo["chosen"]
+            cn, _cc, ci = seen.get(chosen, (0, [], 0))
+            n, _c, i = seen[k]
+            if k != chosen and (n >= cn + 2 or (n >= cn and i > ci and cn <= 1)):
+                memo["chosen"] = chosen = k
+            colors = seen[chosen][1]
+            if st is not None and chosen != k:
                 st.highlights = list(colors)
-            out.append(key)
+            out.append(chosen)
         if len(self._mark_memo) > 800:
             for old in list(self._mark_memo)[:300]:
                 del self._mark_memo[old]

@@ -78,12 +78,42 @@ def new_sentence(before: str, after: str) -> bool:
     return bool(a) and bool(b) and _END.search(a) is not None and (b[0].isupper() or b[0].isdigit())
 
 
-def merge_row_segments(lines: list[OcrLine]) -> list[OcrLine]:
-    """El OCR a veces parte una línea en trozos ("…how things" + "went down."): se vuelven a unir."""
+def name_column(lines: list[OcrLine]) -> tuple[set[int], set[int]]:
+    """Historial de conversación (o lista con etiquetas): una columna de nombres cortos ("Host", "Boss",
+    "Tutorial") con cada frase a su derecha. Devuelve (ids de los nombres, ids de las frases que empiezan junto a
+    un nombre): ni el nombre se pega a su frase ni una frase se une a la de la entrada anterior."""
+    labels = [l for l in lines if _is_label(l.text) and len(l.text.strip()) <= 18]
+    names: set[int] = set()
+    starts: set[int] = set()
+    for a in labels:
+        h = max(1.0, a.h)
+        if not any(b is not a and abs(b.x - a.x) <= 0.6 * h and abs(b.y - a.y) > 0.8 * h for b in labels):
+            continue  # un nombre suelto no es una columna
+        right = [t for t in lines if t is not a and t.x >= a.x + a.w - 0.3 * h and t.x - (a.x + a.w) <= 5 * h
+                 and min(t.y + t.h, a.y + a.h) - max(t.y, a.y) > 0.4 * min(h, t.h)]
+        if not right:
+            continue
+        first = min(right, key=lambda t: t.x)
+        names.add(id(a))
+        starts.add(id(first))
+    if len(names) < 2:
+        return set(), set()
+    return names, starts
+
+
+def merge_row_segments(lines: list[OcrLine], names: set[int] | None = None,
+                       starts: set[int] | None = None) -> list[OcrLine]:
+    """El OCR a veces parte una línea en trozos ("…how things" + "went down."): se vuelven a unir.
+    `names`/`starts`: ids de la columna de nombres y de las frases junto a ellos (ver `name_column`); las líneas
+    resultantes que empiezan una entrada llevan `entry_start = True`."""
+    names, starts = names or set(), starts or set()
     merged: list[OcrLine] = []
+    keep_apart: set[int] = set()
     for line in sorted(lines, key=lambda l: l.x):
         target = None
         for m in merged:
+            if id(m) in keep_apart or id(line) in names:
+                continue  # el nombre de la columna de nombres va aparte de su frase
             h = max(1.0, min(m.h, line.h))
             v_overlap = min(m.y + m.h, line.y + line.h) - max(m.y, line.y)
             gap = line.x - (m.x + m.w)
@@ -99,8 +129,13 @@ def merge_row_segments(lines: list[OcrLine]) -> list[OcrLine]:
                 target = m
                 break
         if target is None:
-            merged.append(OcrLine(line.text, line.x, line.y, line.w, line.h, line.confidence, line.bg, line.fg,
-                                  list(line.icons), list(line.highlights), line.skew, line.persp))
+            copy = OcrLine(line.text, line.x, line.y, line.w, line.h, line.confidence, line.bg, line.fg,
+                           list(line.icons), list(line.highlights), line.skew, line.persp)
+            if id(line) in names:
+                keep_apart.add(id(copy))
+            merged.append(copy)
+            if id(line) in starts:
+                copy.entry_start = True
             continue
         x1 = max(target.x + target.w, line.x + line.w)
         y0, y1 = min(target.y, line.y), max(target.y + target.h, line.y + line.h)
@@ -144,11 +179,15 @@ def _belongs(par: Paragraph, line: OcrLine) -> bool:
 
 def group_lines(lines: list[OcrLine], cjk: bool = False) -> list[Paragraph]:
     paragraphs: list[Paragraph] = []
-    for line in sorted(merge_row_segments(lines), key=lambda l: (l.y, l.x)):
+    names, starts = name_column(lines)
+    merged = merge_row_segments(lines, names, starts)
+    for line in sorted(merged, key=lambda l: (l.y, l.x)):
         if not line.text.strip():
             continue
         target = None
         for par in reversed(paragraphs):
+            if getattr(line, "entry_start", False):
+                break   # una entrada nueva del historial (con su nombre al lado): párrafo nuevo
             if _belongs(par, line):
                 target = par
                 break
@@ -200,3 +239,70 @@ def strip_keycap(text: str, lang: str = "en") -> tuple[str, bool]:
         if whole is not None and rest is not None and whole < 1.0 and rest >= 1.5:
             return (m.group(2) + m.group(3)).strip(), True
     return text, False
+
+
+_SHORT_WORDS = {"a", "i", "to", "of", "in", "on", "at", "is", "it", "an", "or", "be", "do", "go", "up", "we", "me",
+                "my", "so", "no", "by", "as", "if", "he", "us"}
+_CAMEL = re.compile(r"(?<=[a-z])(?=[A-Z][a-z])")
+
+
+def _split_glued(word: str, lang: str) -> str | None:
+    """"pressthe" -> "press the", "Optionsand" -> "Options and": palabras que el OCR pegó (sin el espacio)."""
+    from ..glossary.extract import word_frequency
+
+    low = word.lower()
+    whole = word_frequency(low, lang)
+    if whole is None or whole >= 2.0 or len(low) < 6 or not low.isalpha():
+        return None
+
+    def score(piece: str) -> float | None:
+        f = word_frequency(piece, lang) or 0.0
+        if piece in _SHORT_WORDS:
+            return f
+        return f if len(piece) >= 3 and f >= 3.5 else None
+
+    # menos trozos; a igualdad, los más corrientes ("Options and", no "Option sand")
+    best: dict[int, tuple[int, float, list[int]]] = {0: (0, 0.0, [])}
+    for end in range(1, len(low) + 1):
+        for start in range(max(0, end - 14), end):
+            if start not in best:
+                continue
+            sc = score(low[start:end])
+            if sc is None:
+                continue
+            n, tot, cuts0 = best[start]
+            cand = (n + 1, tot + sc, cuts0 + [end])
+            if end not in best or (cand[0], -cand[1]) < (best[end][0], -best[end][1]):
+                best[end] = cand
+    cuts = best[len(low)][2] if len(low) in best else None
+    if not cuts or len(cuts) < 2 or len(cuts) > 3:
+        return None
+    out, prev = [], 0
+    for c in cuts:
+        out.append(word[prev:c])
+        prev = c
+    return " ".join(out)
+
+
+def fix_glued_words(text: str, lang: str = "en") -> str:
+    """Repara palabras pegadas por el OCR ("Just pressthe button", "SkipPage", "OptionsandLook") para que el
+    traductor las entienda. Los nombres propios raros ("Kaname", "Somnium") no se tocan: solo se parte si todos
+    los trozos son palabras corrientes."""
+    if lang.split("-")[0] not in ("en", "es", "fr", "de", "it", "pt"):
+        return text
+    out = []
+    for tok in text.split(" "):
+        core = tok.strip(".,;:!?…'\"()[]{}«»")
+        if len(core) >= 6 and core.isalpha():
+            pieces = []
+            for part in _CAMEL.split(core):
+                pieces.append(_split_glued(part, lang) or part)
+            fixed = " ".join(pieces)
+            if fixed != core:
+                from ..glossary.extract import word_frequency
+
+                if all(p.lower() in _SHORT_WORDS or (word_frequency(p.lower(), lang) or 0) >= 3.0
+                       for p in fixed.split()):
+                    tok = tok.replace(core, fixed)
+        out.append(tok)
+    return " ".join(out)

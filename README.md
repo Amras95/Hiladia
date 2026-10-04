@@ -286,7 +286,12 @@ cambio de pantalla. Si el aviso tapa parte de una frase del juego, se sigue usan
 - **Iconos de tecla** («…lo reunido con [Q], y luego lo conecto con [T].»): la frase se traduce entera, con la
   tecla en su sitio (DeepL la respeta), y el icono se dibuja dentro de la traducción. La voz lee «con Q».
 - **Palabras de otro color** (pistas, conceptos clave): con DeepL, la palabra traducida sale del mismo color.
-  Con otros traductores la frase sale entera de un color.
+  Con otros traductores la frase sale entera de un color. Si el fondo es animado o semitransparente y solo
+  algunas lecturas "ven" un color (o lo ven en palabras de relleno como «and» o «the»), se ignora.
+- **Barras de controles** («[WASD] Move Cursor [ratón] Move Camera [Espacio] Check»): cada acción se traduce por
+  separado y los iconos se quedan como están. Los nombres de tecla («Space», «Tab», «Esc») no se traducen.
+- **Historial de conversación**: cada entrada (con su nombre al lado) se traduce aparte, sin juntarse con la de
+  arriba.
 
 ### Traducciones de la comunidad
 
