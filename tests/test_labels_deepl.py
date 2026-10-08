@@ -230,3 +230,25 @@ def test_title_placement_in_spanish():
         "Vi al Comandante. Es del Comandante."
     assert fix_title_fallback("El jefe fue. Trabajas para el jefe. Jefe, ven.", "Jefa", "f") == \
         "La Jefa fue. Trabajas para la Jefa. Jefa, ven."
+
+
+def test_verbs_and_plurals_are_not_titles():
+    """"Check" → "Mirar" y "Skip" → "Omitir" son verbos: no se mandan como nombre de persona ("El Omitir Page")."""
+    from a11y.glossary.protect import TermProtector, title_gender
+
+    assert title_gender("Mirar", "es") is None and title_gender("Omitir", "es") is None
+    assert title_gender("Controles", "es") is None and title_gender("Jefa", "es") == "f"
+    p = TermProtector({"Skip": "Omitir"})
+    p.tgt = "es"
+    assert "Lucinda" not in p.prepare("Skip Page").text and "Reginald" not in p.prepare("Skip Page").text
+
+
+def test_an_ordinary_word_is_not_kept_as_a_name(tmp_path):
+    """"Inspecting" (resaltada en el tutorial) se había aprendido como nombre y no se traducía."""
+    from a11y.glossary import Glossary
+
+    g = Glossary(tmp_path / "g.sqlite")
+    g.set_term("somnium", "Inspecting", None, status="learned")
+    g.set_term("somnium", "Tearer", None, status="learned")
+    prot = g.protector("somnium")
+    assert "Inspecting" not in prot.terms and "Tearer" in prot.terms

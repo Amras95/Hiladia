@@ -38,6 +38,10 @@ def title_gender(output: str | None, tgt: str) -> str | None:
     word = output.strip()
     if not word.isalpha():
         return None
+    low = word.lower()
+    # verbos ("Check" → "Mirar", "Skip" → "Omitir") y plurales ("Controles", "Notas") no son cargos de una persona
+    if low.endswith(("ar", "er", "ir", "ár", "ér", "ír")) or low.endswith("s"):
+        return None
     try:
         from .extract import word_frequency
         f = word_frequency(word.lower(), "es")

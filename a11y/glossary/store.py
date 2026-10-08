@@ -20,6 +20,22 @@ from .extract import extract_candidates, has_uncommon_word, lowercase_occurs
 from .protect import TermProtector
 
 ACTIVE = ("learned", "manual", "web")
+
+
+def _ordinary(word: str, lang: str = "en") -> bool:
+    """¿Es una palabra normal del idioma ("Inspecting", resaltada en un tutorial) y no un nombre?"""
+    if " " in word:
+        return False
+    from .extract import word_frequency
+
+    f = word_frequency(word.lower(), lang)
+    return f is not None and (f >= 3.0 or (word.lower().endswith(("ing", "ed")) and f >= 2.0))
+
+
+def _plain_word(t: "Term", lang: str = "en") -> bool:
+    """Un término aprendido solo que es una palabra normal: se traduce. Los que pusiste tú o vienen de la wiki del
+    juego se respetan siempre."""
+    return t.status == "learned" and _ordinary(t.term, lang)
 LEARN_RULES_VERSION = 2  # súbelo al cambiar extract.py: lo aprendido con reglas viejas se reinicia
 DEFAULT_GAME = "General"
 
@@ -81,6 +97,10 @@ class Glossary:
     def _qualifies(t: Term, threshold: int, terms: dict[str, Term], lang: str) -> bool:
         if not (t.hits >= threshold and t.strong >= 1 and t.lower <= t.hits * 0.25):
             return False
+        part_of_name = " " not in t.term and any(
+            o.status in ACTIVE and " " in o.term and t.term in o.term.split() for o in terms.values())
+        if _ordinary(t.term, lang) and not part_of_name:
+            return False   # "Inspecting": palabra normal (aunque salga resaltada), no un nombre
         if has_uncommon_word(t.term, lang):
             return True
         # Palabra común ("Date", "Iris"): solo si forma parte de un nombre ya aprendido ("Kaname Date")
@@ -131,13 +151,15 @@ class Glossary:
         return learned
 
     # ------------------------------------------------------------- queries
-    def protector(self, game: str) -> TermProtector:
+    def protector(self, game: str, lang: str = "en") -> TermProtector:
         with self._lock:
             cached = self._protectors.get(game)
             if cached and cached[0] == self.version:
                 return cached[1]
             terms = self._load(game)
-            prot = TermProtector({t.term: t.translation for t in terms.values() if t.status in ACTIVE})
+            names = {w for o in terms.values() if o.status in ACTIVE and " " in o.term for w in o.term.split()}
+            prot = TermProtector({t.term: t.translation for t in terms.values()
+                                  if t.status in ACTIVE and (t.term in names or not _plain_word(t, lang))})
             self._protectors[game] = (self.version, prot)
             return prot
 
