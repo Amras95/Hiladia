@@ -96,6 +96,9 @@ class TranslationService:
         # Dos velocidades: "fast" (local) responde al instante y "translator" (la mejor) la sustituye
         # en segundo plano; la buena queda en caché para la próxima vez.
         self.fast = fast if fast is not None and fast.name != translator.name else None
+        # "De golpe" (el overlay no enseña la provisional): la rápida no se calcula, va directo a la buena.
+        # Con mucho texto, traducirlo todo antes con el motor local costaba segundos de CPU que no se veían.
+        self.defer_fast = False
         self._queue: deque[str] = deque()
         self._queued: set[str] = set()
         self._upgraded: dict[str, str] = {}
@@ -222,6 +225,9 @@ class TranslationService:
             return result
 
         if self.fast is not None:
+            if self.defer_fast and time.monotonic() >= self._upgrade_blocked_until:
+                self._enqueue(missing)        # solo la buena (llega en segundo plano); mientras, el original
+                return result
             pairs = self._translate_with(self.fast, missing)  # al instante
             self._enqueue(missing)                             # la buena llegará en segundo plano
             result.update(pairs)
@@ -340,11 +346,12 @@ class TranslationService:
         if self.fast is None:
             return
         with self._cond:
-            for t in texts:
+            # se sacan del final: al revés para que lo de arriba de la pantalla (lo primero que se lee) salga antes
+            for t in reversed(texts):
                 if t not in self._queued:
                     self._queued.add(t)
                     self._queue.append(t)
-            self._cond.notify()
+            self._cond.notify_all()
         if self._thread is None:
             # dos peticiones a la vez: con frases que pasan rápido, la buena llega antes de que se vayan
             self._thread = threading.Thread(target=self._upgrade_loop, name="upgrade", daemon=True)
@@ -360,8 +367,10 @@ class TranslationService:
                 if self._stop:
                     return
                 # lo más nuevo primero (lo que está ahora en pantalla) y en tandas pequeñas (llega antes); lo viejo
-                # (trozos que ya no se ven) espera
-                batch = [self._queue.pop() for _ in range(min(6, len(self._queue)))]
+                # (trozos que ya no se ven) espera. Con mucho pendiente (una pantalla llena de texto), tandas
+                # grandes: cada petición cuesta casi lo mismo con 6 frases que con 20.
+                size = 6 if len(self._queue) <= 12 else 20
+                batch = [self._queue.pop() for _ in range(min(size, len(self._queue)))]
             try:
                 pairs = self._translate_with(self.translator, batch)
                 self._upgrade_backoff = 0.0

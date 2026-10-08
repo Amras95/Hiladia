@@ -719,6 +719,60 @@ def _junk_token(tok: str) -> bool:
     return len(t) <= 2 and t.isupper() and t.lower() not in _REAL_SHORT   # "O", "D": la letra de un icono
 
 
+def split_columns(img: np.ndarray, line) -> list:
+    """Dos cosas una al lado de otra que el OCR leyó como una sola línea: el final de una frase de la web y el
+    chat de al lado ("…thanks collect. [World] Cyrus: Talk"), dos paneles de un MMO, columnas de una tabla. Se
+    parte donde hay un hueco largo sin letras (o el borde de un panel en medio del hueco)."""
+    if line.icons or line.highlights or line.h < 6 or line.w < 10 * line.h or " " not in line.text.strip():
+        return [line]
+    H, W = img.shape[:2]
+    ya, yb = max(0, int(line.y)), min(H, int(line.y + line.h))
+    xa, xb = max(0, int(line.x)), min(W, int(line.x + line.w))
+    if yb - ya < 6 or xb - xa < 40:
+        return [line]
+    band = img[ya:yb, xa:xb]
+    gray = band.mean(axis=2) if band.ndim == 3 else band.astype(np.float32)
+    gx = np.abs(np.diff(gray.astype(np.float32), axis=1))
+    ink = (gx > 40).sum(axis=0)
+    hh = yb - ya
+    edge = ink >= 0.8 * hh                       # raya vertical de arriba abajo: el borde de un panel, no letras
+    blank = (ink <= 1) | edge
+    gaps, start = [], None
+    for i, b in enumerate(list(blank) + [False]):
+        if b and start is None:
+            start = i
+        elif not b and start is not None:
+            run = i - start
+            if 0 < start and i < len(blank):     # (no en los extremos)
+                panel = bool(edge[start:i].any())
+                if run >= 2.5 * hh or (panel and run >= 1.0 * hh):
+                    gaps.append((start, i))
+            start = None
+    if not gaps:
+        return [line]
+    text = line.text.strip()
+    cuts, out_parts = [], []
+    for a_, b_ in gaps:
+        ratio = (a_ + b_) / 2.0 / max(1, xb - xa)
+        target = ratio * len(text)
+        spaces = [i for i, ch in enumerate(text) if ch == " "]
+        best = min(spaces, key=lambda i: abs(i - target))
+        if abs(best - target) <= 0.25 * len(text) and best not in cuts:
+            cuts.append((best, xa + a_, xa + b_))
+    if not cuts:
+        return [line]
+    cuts.sort()
+    prev_i, prev_x = 0, line.x
+    for i, gx0, gx1 in cuts:
+        out_parts.append((text[prev_i:i].strip(), prev_x, gx0))
+        prev_i, prev_x = i + 1, gx1
+    out_parts.append((text[prev_i:].strip(), prev_x, line.x + line.w))
+    if any(sum(c.isalpha() for c in t) < 2 for t, _, _ in out_parts):
+        return [line]
+    return [type(line)(t, x0, line.y, max(1.0, x1 - x0), line.h, line.confidence, line.bg, line.fg, [], [],
+                       line.skew, line.persp) for t, x0, x1 in out_parts]
+
+
 def split_hint_row(img: np.ndarray, line) -> list:
     """Barra de controles ("[F1] Controls [WASD] Move Cursor [ratón]/[flechas] Move Camera [Espacio] Check"): el
     OCR la lee como una sola línea con los iconos convertidos en letras sin sentido. Se parte en las acciones
@@ -1031,6 +1085,19 @@ def changed_amount(prev: np.ndarray, cur: np.ndarray, cell: int = 16) -> float:
     return max(float(diff.mean()), float(cells.max()) / 4.0)
 
 
+def _shifted_style(st, dy: int):
+    """El estilo de un texto que se ha desplazado dy px: lo que lleva posición en pantalla, también."""
+    if st is None:
+        return None
+    from dataclasses import replace as _rep
+
+    def mv(r):
+        return (r[0], r[1] + dy) + tuple(r[2:]) if r else r
+
+    return _rep(st, icon_rect=mv(st.icon_rect), inline_rects=[mv(r) for r in st.inline_rects],
+                plate=None, plate_rect=(), plate_anchor=())
+
+
 class TranslationPipeline:
     def __init__(self, grabber: Grabber, ocr: OcrEngine, service: TranslationService, cfg: TranslationConfig):
         self.grabber = grabber
@@ -1080,6 +1147,16 @@ class TranslationPipeline:
         self._grow_t: dict[str, float] = {}       # frase -> cuándo creció por última vez (texto que se escribe)
         self._live_at: dict[str, float] = {}     # principio de frase -> cuándo se tradujo en directo
         self._dense_until = 0.0                   # hasta cuándo se lee a resolución completa (mucho texto pequeño)
+        # Lectura por zonas: lo leído la última vez (con su posición) para releer solo lo que ha cambiado
+        self._last_read: list | None = None
+        self._read_shape: tuple | None = None
+        self._last_full = 0.0                     # cuándo se leyó la pantalla entera por última vez
+        self._full_secs = 0.0                     # lo que tardó (con mucho texto, segundos)
+        self._full_scale = 1.0                    # a qué escala se leyó (las zonas se leen igual: mismo resultado)
+        self.partial_reads = 0                    # (estadística) lecturas por zonas
+        self._band_i = 0                          # qué tercio de la pantalla toca releer (relectura de seguridad)
+        self.scroll_reads = 0                     # (estadística) lecturas en las que se reconoció un desplazamiento
+        self._last_gray: np.ndarray | None = None  # la imagen leída (gris, tamaño real): para ver si se desplazó
         self._style_memo: dict[str, tuple] = {}   # clave -> (firma, letra, fondo, alto) de la primera lectura
         self._overlay_in_capture = 0.0            # cuándo se vio por última vez nuestra traducción en la captura
         self._drawn_at: dict[str, float] = {}     # clave -> desde cuándo está puesta su traducción
@@ -1543,25 +1620,250 @@ class TranslationPipeline:
             if x1 > x0 and y1 > y0:
                 frame.image[y0:y1, x0:x1] = 0
 
-    def _ocr(self, frame: Frame) -> list[tuple[str, tuple[int, int, int, int], TextStyle]]:
+    # ------------------------------------------------------------ lectura por zonas
+    CROWDED = 20              # más textos que esto en pantalla: no es una cinemática
+    PARTIAL_CELL = 8          # px de la miniatura (320 de ancho) por zona: ~1/40 del ancho
+    PARTIAL_DIFF = 6.0        # diferencia media (0-255) para dar una zona por cambiada
+    PARTIAL_MAX = 0.4         # si cambia más de esta parte de la pantalla, se lee entera
+    FULL_EVERY_FACTOR = 8.0   # la pantalla entera se relee como mucho cada 8 veces lo que tarda en leerse...
+    FULL_SAFETY = 10.0        # ... y, leyendo por zonas, como mucho cada 10 s
+
+    def _read(self, frame: Frame) -> list:
+        """Lee la pantalla. Si solo ha cambiado una parte (una línea nueva en el chat, un número del HUD, un botón
+        que se ilumina), solo se lee esa parte y lo demás se queda como se leyó: con mucho texto en pantalla
+        (MMO, webs), leerla entera cuesta segundos y lo que no ha cambiado no hace falta volver a leerlo."""
+        now = time.monotonic()
+        shape = (frame.left, frame.top) + tuple(frame.image.shape[:2])
+        import cv2
+
+        plan = None
+        # la pantalla entera se relee cada «Releer el texto siempre cada» (por si algo cambió sin notarse en la
+        # miniatura), pero si leerla entera cuesta mucho (mucho texto), como mucho cada 4 veces lo que tarda
+        refresh = getattr(self.cfg, "refresh_ms", 0) / 1000.0
+        regions_ok = getattr(self.ocr, "reads_regions", False)
+        # (leyendo por zonas, cada cambio pequeño ya se ve zona a zona: la lectura entera es solo una red de seguridad)
+        every = max(refresh, self.FULL_EVERY_FACTOR * self._full_secs, self.FULL_SAFETY if regions_ok else 0.0)
+        if regions_ok and self._last_read is not None:
+            every /= 1.5   # (por tercios: cada uno cuesta algo más de la mitad que leerla entera)
+        full_due = bool(refresh) and now - self._last_full >= every
+        prev_small, cur_small = self._last_small, getattr(self, "_pending_small", None)
+        gray = cv2.cvtColor(frame.image, cv2.COLOR_BGR2GRAY) if frame.image.ndim == 3 else frame.image
+        # (si la captura ve nuestras traducciones, al ponerlas "cambia" la imagen justo ahí: se lee entera, como antes)
+        if (regions_ok and not self._sees_self(now)
+                and self._last_read is not None and shape == self._read_shape
+                and (not full_due or self._last_read) and prev_small is not None
+                and cur_small is not None and prev_small.shape == cur_small.shape
+                and self._last_gray is not None and self._last_gray.shape == gray.shape):
+            # la relectura de seguridad, por tercios (uno cada vez) y igual que las zonas: leer la pantalla entera
+            # a la vez da a veces otro resultado (otra resolución) y las traducciones cambiarían sin motivo
+            band = self._band_i % 3 if full_due else None
+            plan = self._plan_read(prev_small, cur_small, frame, gray, self._last_read, band)
+            if full_due and plan is not None:
+                self._band_i += 1
+                self._last_full = now
+        self._last_gray = gray
+        if plan is None:
+            t0 = time.perf_counter()
+            was_dense = time.monotonic() < self._dense_until
+            out = self._ocr(frame)
+            if not was_dense and time.monotonic() < self._dense_until:
+                out = self._ocr(frame)   # resulta que hay mucho texto pequeño: se lee ya a tamaño real (mejor)
+            self._full_secs = time.perf_counter() - t0
+            self._last_full = now
+        else:
+            kept, regions = plan
+            self.partial_reads += 1
+            out = [d for d in kept if not any(_rect_overlap(d[1], r) > 0.0 for r in regions)]
+            skipped = []
+            for rx, ry, rw, rh in regions:
+                x0, y0 = rx - frame.left, ry - frame.top
+                sub = Frame(frame.image[y0:y0 + rh, x0:x0 + rw], rx, ry, frame.source_rect)
+                dense = time.monotonic() < self._dense_until
+                out += self._ocr(sub, scale_hint=1.0 if dense else self._full_scale)
+                skipped += self._dbg_skip
+            self._dbg_skip = skipped
+            out.sort(key=lambda d: (d[1][1], d[1][0]))
+        self._last_read, self._read_shape = out, shape
+        return list(out)
+
+    def _plan_read(self, prev: np.ndarray, cur: np.ndarray, frame: Frame, gray: np.ndarray, read: list,
+                   band: int | None = None):
+        """Qué hace falta leer: (lo leído antes que sigue valiendo, zonas que leer) o None (leerla entera).
+
+        Lo que no ha cambiado se queda. Si una zona se ha desplazado en vertical (scroll de una web, el chat de un
+        MMO que sube al llegar una línea, un registro), lo que había se mueve con ella sin volver a leerlo y solo
+        se lee lo que ha entrado nuevo."""
+        c = self.PARTIAL_CELL
+        diff = np.abs(cur - prev).astype(np.float32)
+        h, w = diff.shape[:2]
+        hc, wc = h // c, w // c
+        if hc < 2 or wc < 2:
+            return None
+        # (con el umbral de «Sensibilidad a cambios» si es más fino: un fundido lento de toda la pantalla también)
+        limit = min(self.PARTIAL_DIFF, max(1.0, float(self.cfg.change_threshold)))
+        cells = diff[:hc * c, :wc * c].reshape(hc, c, wc, c).mean(axis=(1, 3)) >= limit
+        if not cells.any() and band is None:
+            return list(read), []
+        fh, fw = gray.shape[:2]
+        kx, ky = fw / float(w), fh / float(h)
+        moved_cells = np.zeros_like(cells)
+        dy = self._scroll_shift(self._last_gray, gray, cells, c * kx, c * ky)
+        if dy:
+            # zonas cuyo contenido es el de antes desplazado dy (al tamaño real, para no confundirlo)
+            for i, j in zip(*np.nonzero(cells)):
+                y0, y1 = int(i * c * ky), int((i + 1) * c * ky)
+                x0, x1 = int(j * c * kx), int((j + 1) * c * kx)
+                if 0 <= y0 - dy and y1 - dy <= fh:
+                    now_ = gray[y0:y1, x0:x1].astype(np.int16)
+                    # cada punto, o es el de antes desplazado (el texto que sube) o el de antes quieto (el marco del
+                    # chat, que no se mueve): así las zonas del borde tampoco cuentan como cambiadas
+                    moved = np.abs(now_ - self._last_gray[y0 - dy:y1 - dy, x0:x1])
+                    still = np.abs(now_ - self._last_gray[y0:y1, x0:x1])
+                    moved_cells[i, j] = np.minimum(moved, still).mean() < limit
+        rest = cells & ~moved_cells
+        if rest.mean() > self.PARTIAL_MAX:
+            return None
+        if band is not None:   # relectura de seguridad de un tercio de la pantalla
+            rest = rest.copy()
+            rest[band * hc // 3:(band + 1) * hc // 3] = True
+
+        def cells_of(rect):
+            x, y, rw, rh = rect
+            x, y = x - frame.left, y - frame.top
+            i0, i1 = max(0, int(y / (c * ky))), min(hc - 1, int((y + rh - 1) / (c * ky)))
+            j0, j1 = max(0, int(x / (c * kx))), min(wc - 1, int((x + rw - 1) / (c * kx)))
+            return slice(i0, i1 + 1), slice(j0, j1 + 1)
+
+        kept = []
+        for d in read:
+            text, rect, st = d
+            if not cells[cells_of(rect)].any():
+                kept.append(d)                       # ahí no ha cambiado nada
+                continue
+            if dy:
+                new = (rect[0], rect[1] + dy, rect[2], rect[3])
+                inside = frame.top <= new[1] and new[1] + new[3] <= frame.top + fh
+                if inside:
+                    sl = cells_of(new)
+                    if moved_cells[sl].any() and not rest[sl].any():
+                        kept.append((text, new, _shifted_style(st, dy)))   # se ha desplazado con el scroll
+        if dy:
+            self.scroll_reads += 1
+        regions = self._regions(rest, frame, kept, c * kx, c * ky)
+        if regions is None:
+            return None
+        return kept, regions
+
+    @staticmethod
+    def _scroll_shift(prev: np.ndarray, cur: np.ndarray, cells: np.ndarray, cw: float, ch: float) -> int:
+        """Desplazamiento vertical (px) del contenido de la zona que cambió, o 0 si no se ha desplazado."""
+        import cv2
+
+        if cells.mean() < 0.01:
+            return 0
+        ii, jj = np.nonzero(cells)
+        y0, y1 = int(ii.min() * ch), int((ii.max() + 1) * ch)
+        x0, x1 = int(jj.min() * cw), int((jj.max() + 1) * cw)
+        if y1 - y0 < 48 or x1 - x0 < 48:
+            return 0
+        a = prev[y0:y1, x0:x1].astype(np.float32)
+        b = cur[y0:y1, x0:x1].astype(np.float32)
+        win = cv2.createHanningWindow((b.shape[1], b.shape[0]), cv2.CV_32F)
+        (sx, sy), resp = cv2.phaseCorrelate(a, b, win)
+        if resp < 0.2 or abs(sx) > 1.0 or abs(sy) < 1.5 or abs(sy) > 0.9 * (y1 - y0):
+            return 0
+        # la estimación puede fallar por un píxel: se prueba alrededor y se queda la que mejor encaja, exacta
+        best, best_d = 0, None
+        hh = y1 - y0
+        for cand in range(int(round(sy)) - 2, int(round(sy)) + 3):
+            if cand == 0 or abs(cand) >= hh - 8:
+                continue
+            if cand < 0:   # el contenido sube: lo de ahora en y es lo de antes en y - cand
+                d = np.abs(b[:hh + cand] - a[-cand:]).mean()
+            else:
+                d = np.abs(b[cand:] - a[:hh - cand]).mean()
+            if best_d is None or d < best_d:
+                best, best_d = cand, d
+        return best
+
+    def _regions(self, cells: np.ndarray, frame: Frame, read: list, cw: float, ch: float) -> list | None:
+        """Zonas que leer (en píxeles del escritorio) a partir de las que han cambiado, ampliadas para que no corten
+        ningún texto. None = mejor leer la pantalla entera."""
+        import cv2
+
+        if not cells.any():
+            return []
+        grown = cv2.dilate(cells.astype(np.uint8), np.ones((3, 3), np.uint8))
+        n, _labels, stats, _ = cv2.connectedComponentsWithStats(grown, connectivity=8)
+        fh, fw = frame.image.shape[:2]
+        boxes = []
+        for i in range(1, n):
+            x, y, bw, bh = stats[i][:4]
+            boxes.append([frame.left + x * cw, frame.top + y * ch, frame.left + (x + bw) * cw, frame.top + (y + bh) * ch])
+        # que ninguna zona corte un texto leído antes (la frase entera se vuelve a leer) y unir las que se tocan
+        for _ in range(4):
+            changed = False
+            for b in boxes:
+                for _t, (rx, ry, rw, rh), _s in read:
+                    if rx < b[2] and rx + rw > b[0] and ry < b[3] and ry + rh > b[1]:
+                        nb = [min(b[0], rx - 6), min(b[1], ry - 6), max(b[2], rx + rw + 6), max(b[3], ry + rh + 6)]
+                        if nb != b:
+                            b[:] = nb
+                            changed = True
+            merged: list[list] = []
+            for b in boxes:
+                for m in merged:
+                    if b[0] < m[2] and b[2] > m[0] and b[1] < m[3] and b[3] > m[1]:
+                        m[:] = [min(m[0], b[0]), min(m[1], b[1]), max(m[2], b[2]), max(m[3], b[3])]
+                        changed = True
+                        break
+                else:
+                    merged.append(list(b))
+            boxes = merged
+            if not changed:
+                break
+        out, area = [], 0
+        for x0, y0, x1, y1 in boxes:
+            x0, y0 = max(frame.left, int(x0) - 8), max(frame.top, int(y0) - 8)
+            x1, y1 = min(frame.left + fw, int(x1) + 8), min(frame.top + fh, int(y1) + 8)
+            if x1 - x0 >= 8 and y1 - y0 >= 8:
+                out.append((x0, y0, x1 - x0, y1 - y0))
+                area += (x1 - x0) * (y1 - y0)
+        if len(out) > 8 or area > 0.5 * fw * fh:
+            return None
+        return out
+
+    def _ocr(self, frame: Frame, scale_hint: float | None = None
+             ) -> list[tuple[str, tuple[int, int, int, int], TextStyle]]:
         import cv2
 
         img = frame.image
         h, w = img.shape[:2]
         scale = 1.0
         dense = time.monotonic() < self._dense_until
-        if max(h, w) > self.cfg.max_ocr_side and not dense:
+        partial = scale_hint is not None    # una zona de la pantalla: a la misma escala que la lectura entera
+        if partial:
+            scale = scale_hint
+            if scale < 1.0:
+                img = cv2.resize(img, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+        elif max(h, w) > self.cfg.max_ocr_side and not dense:
             scale = self.cfg.max_ocr_side / float(max(h, w))
             img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+        if not partial:
+            self._full_scale = scale
         lines = filter_lines(self.ocr.recognize(img), self.cfg.min_confidence)
         # Mucho texto pequeño (interfaces como la de un MMO): a resolución reducida no se lee bien, así que
         # durante un rato se lee a resolución completa (más lento, pero se lee todo)
-        if scale < 1.0 and len(lines) >= 10:
+        if partial:
+            pass   # (una zona sola no dice si la pantalla tiene mucho texto pequeño)
+        elif scale < 1.0 and len(lines) >= 10:
             hs = sorted(l.h for l in lines)
             if hs[int(len(hs) * 0.3)] < 16:
                 if not dense:
                     log.info("Mucho texto pequeño en pantalla: se lee a resolución completa")
-                self._dense_until = time.monotonic() + 30.0
+                # (mientras siga habiendo mucho texto pequeño: leyendo por zonas, la pantalla entera se lee pocas
+                # veces y si se pasara el plazo se volvería a leer mal)
+                self._dense_until = time.monotonic() + 600.0
         elif dense and len(lines) < 6:
             self._dense_until = 0.0
         for line in lines:  # color de fondo de cada línea: separa placas de nombre, botones, etc.
@@ -1575,6 +1877,7 @@ class TranslationPipeline:
         # texto vertical (el lomo de un libro, un cartel en columna): va aparte, cada uno es un texto
         verticals = [ln for ln in lines if is_vertical(ln)]
         lines = [ln for ln in lines if not is_vertical(ln)]
+        lines = [part for ln in lines for part in split_columns(img, ln)]    # dos cosas una al lado de otra
         lines = [part for ln in lines for part in split_hint_row(img, ln)]   # barras de controles: cada acción
         lines = join_inline_icons(img, lines)   # "Pulsa [Q] para…": la frase partida por el icono, entera
         lines = attach_edge_icons(img, lines)   # "…con [Q]," al final de la línea
@@ -1734,7 +2037,10 @@ class TranslationPipeline:
         covered: list[tuple] = []
         if changed:
             self._last_change_t = time.monotonic()
-        if self.cutscenes is not None:
+        # Pantalla llena de texto (MMO, web, inventario): no es una cinemática (dos o tres frases en el cuadro de
+        # diálogo). El chat que llega solo se tomaba por "frases que pasan solas" y se grababa como cinemática.
+        crowded = len(self._last_items) > self.CROWDED
+        if self.cutscenes is not None and not crowded:
             cine_small = self._cine_gray(frame)
             now0 = time.monotonic()
             # Si la captura ve nuestra traducción, lo que hay debajo de ella no es el texto del juego: ni se graba ni
@@ -1774,7 +2080,7 @@ class TranslationPipeline:
                             frame_rect=(frame.left, frame.top, frame.image.shape[1], frame.image.shape[0]))
         if changed:
             t0 = time.perf_counter()
-            detected = self._ocr(frame)
+            detected = self._read(frame)
             self._mark_read()
             result.ocr_ms = (time.perf_counter() - t0) * 1000
             raw_read = list(detected)
@@ -1850,6 +2156,7 @@ class TranslationPipeline:
         self._recall(keys)
         now = time.monotonic()
         growing = self._track_growth(keys, detected, now)
+        deferred = bool(getattr(self.service, "defer_fast", False)) and getattr(self.service, "fast", None) is not None
         to_translate = []
         for k in dict.fromkeys(keys):
             if k in self._translations or k in self._recalled:
@@ -1864,6 +2171,8 @@ class TranslationPipeline:
                 continue
             if self._seen.get(k, 0) < 4 and len(k.split()) >= 4 and _garbled(plain_text(k)) >= 0.34:
                 continue   # lectura mala del OCR (texto animándose): se espera a leerla bien, no se traduce basura
+            if deferred and self.service.upgrading(k):
+                continue   # ya pedida: llegará en segundo plano
             to_translate.append(k)
 
         if to_translate and now >= self._retry_after:
@@ -1872,7 +2181,7 @@ class TranslationPipeline:
                 self._translations.update(self.service.translate(to_translate))
                 self._backoff, self._error = 0.0, ""
                 for k in to_translate:
-                    if k not in self._translations:
+                    if k not in self._translations and not (deferred and self.service.upgrading(k)):
                         self._cooldown[k] = now + 30.0
             except TranslationError as exc:
                 # Espera creciente: 5 s, 10, 20, 40, 60… para no empeorar un bloqueo
@@ -1893,12 +2202,13 @@ class TranslationPipeline:
             result.notice = (f"{self.service.translator.label.split(' (')[0]} ha limitado las peticiones: "
                              "usando el traductor local unos minutos")
         fresh = [k for k in keys if k not in self._recalled and k not in edge]
-        if self.cutscenes is not None and self._unattended(now):
+        if self.cutscenes is not None and not crowded and self._unattended(now):
             # Cinemática (las frases pasan solas): no se traduce cada trozo mientras se escribe (no da tiempo y
             # solo se vería cambiar). Se traduce la frase entera; si no llega, se repasa luego y la próxima vez
             # sale traducida desde el principio.
             fresh = []
-        live = self._live_translations(fresh, now) if self.cfg.live_typing else {}
+        # (con "de golpe" la provisional de un texto a medio escribir no se enseña: no se calcula)
+        live = self._live_translations(fresh, now) if self.cfg.live_typing and not deferred else {}
         items = []
         for k, (_, rect, style) in zip(keys, detected):
             if k in cine_keys and k in self._translations:
@@ -1940,7 +2250,7 @@ class TranslationPipeline:
         for it in result.items:
             if it.translation and not it.live and it.progress is None:
                 self._recent[it.key] = (it.rect, it.style.lines if it.style else 1, tnow)
-        if self.cutscenes is not None and changed:
+        if self.cutscenes is not None and changed and len(result.items) <= self.CROWDED:
             try:  # se aprende de las frases que pasan solas (cinemáticas) para la próxima vez
                 self.cutscenes.observe([it for it in result.items if DUP not in it.key], cine_small if cine_small is not None else self._cine_gray(frame),
                                        result.frame_rect, tnow, self.input_watch, covered)

@@ -242,8 +242,20 @@ class OverlayBase(QWidget):
                 # Aún sin traducir: si en ese mismo sitio ya hay una traducción de un texto casi igual
                 # (el OCR leyó una letra distinta), se mantiene en pantalla en vez de quitarla.
                 # Solo un rato: si el texto de debajo ya es otro, la traducción vieja no puede quedarse.
+                # ("De golpe": también si es un trozo de lo nuevo o al revés, p. ej. dos líneas que ahora se leen como un
+                # párrafo: la de antes sigue hasta que llegue la traducción nueva y entonces se cambian de una vez)
+                # (solo si lo nuevo está hecho de textos que ya estaban traducidos; si trae texto nuevo, es otra frase
+                # que se está escribiendo y la vieja no se queda)
+                parts = [e for e in self.entries.values()
+                         if _overlap(e.item.rect, it.rect) > 0.6 and _part_of(e.item.key, it.key)]
+                regroup = INSTANT[0] and len(parts) >= 2 and sum(len(_plain(e.item.key)) for e in parts) \
+                    >= 0.85 * len(_plain(it.key))
                 for k, e in list(self.entries.items()):
                     if _overlap(e.item.rect, it.rect) <= 0.5:
+                        continue
+                    if regroup and any(e is q for q in parts) and now - e.confirmed < HOLD_MAX:
+                        e.last_seen = now
+                        on_screen.add(e.item.key)
                         continue
                     if now - e.confirmed < KEEP_ALIVE_SECONDS and _overlap(e.item.rect, it.rect) > 0.6 \
                             and (_similar(e.item.key, it.key) or _grows(e.item.key, it.key)):
@@ -583,7 +595,9 @@ class OverlayBase(QWidget):
             del self._gone[k]
             self._gone_seen.pop(k, None)
         hint = self._hint_on(now)
-        if old or hint != self._hint_shown:
+        # "de golpe": ¿alguna traducción ya está lista para ponerse? (se mira 10 veces por segundo, no en cada imagen)
+        ready = INSTANT[0] and any(not e.ready_at and not self._held(e, now) for e in list(self.entries.values()))
+        if old or hint != self._hint_shown or ready:
             self.update()
 
     # ------------------------------------------------------------ animación
@@ -601,7 +615,8 @@ class OverlayBase(QWidget):
             if e.pending is not None and e.pending_due <= now:
                 self._apply_pending(e, now)
         for e in self.entries.values():
-            busy |= e.pending is not None or self._held(e, now)
+            # (lo que aún se prepara sin verse no necesita 60 imágenes por segundo: lo mira _expire_entries)
+            busy |= e.pending is not None or (not INSTANT[0] and self._held(e, now))
             busy |= self._step_motion(e, now, dt)
             busy |= e.visible_chars(now) < len(e.item.translation or "") or now - e.first_seen < FADE_IN
         self._fading = [(e, t) for e, t in self._fading if now - t < FADE_OUT]
@@ -1402,6 +1417,9 @@ class InplaceOverlay(OverlayBase):
 
 
 
+_PLATE_MEAN: dict[int, tuple] = {}   # id del fondo -> (fondo, color medio)
+
+
 def _readable_on_plate(fg: QColor, st) -> QColor:
     """Con el fondo natural (el del juego sin letras) debajo, el color de las letras tiene que leerse sobre ESE
     fondo, no sobre el color de fondo que se midió (en una barra semitransparente o con degradado, medir mal el
@@ -1409,10 +1427,17 @@ def _readable_on_plate(fg: QColor, st) -> QColor:
     plate = getattr(st, "plate", None)
     if plate is None:
         return fg
-    try:
-        b, g, r = (float(v) for v in plate.reshape(-1, plate.shape[-1])[:, :3].mean(axis=0))
-    except Exception:
-        return fg
+    mean = _PLATE_MEAN.get(id(plate))
+    if mean is None or mean[0] is not plate:
+        try:   # (se calcula una vez por fondo: con muchas traducciones, hacerlo en cada imagen costaba 0,2 s)
+            sub = plate[::2, ::2] if plate.shape[0] > 8 and plate.shape[1] > 8 else plate
+            b, g, r = (float(v) for v in sub.reshape(-1, sub.shape[-1])[:, :3].mean(axis=0))
+        except Exception:
+            return fg
+        if len(_PLATE_MEAN) > 512:
+            _PLATE_MEAN.clear()
+        mean = _PLATE_MEAN[id(plate)] = (plate, (r, g, b))
+    r, g, b = mean[1]
     under = QColor(int(r), int(g), int(b))
     if _legible(under, fg):
         return fg
@@ -1455,6 +1480,13 @@ def _different(a: str, b: str) -> bool:
     from difflib import SequenceMatcher
 
     return SequenceMatcher(None, pa, pb).ratio() < 0.5
+
+
+def _part_of(a: str, b: str) -> bool:
+    """¿Uno de los dos textos es un trozo del otro? (el OCR agrupó las líneas de otra forma)"""
+    norm = lambda t: " ".join("".join(ch if ch.isalnum() else " " for ch in _plain(t).casefold()).split())  # noqa
+    na, nb = norm(a), norm(b)
+    return min(len(na), len(nb)) >= 8 and (na in nb or nb in na)
 
 
 def _similar(a: str, b: str) -> bool:

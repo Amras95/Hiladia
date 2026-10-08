@@ -152,8 +152,16 @@ def merge_row_segments(lines: list[OcrLine], names: set[int] | None = None,
     return merged
 
 
+# Línea de un chat o registro: "[Guild] Aldo: …", "<Party> Brina: …", "Cyrus: …". Cada una es un mensaje (de
+# alguien distinto): no se une a la de arriba aunque tenga la misma letra y esté pegada
+_CHAT_LINE = re.compile(r"^\s*(?:[\[<【(][^\]>】)]{1,20}[\]>】)]\s*\S|[A-Z][\w'.-]{1,15}(?: [A-Z][\w'.-]{1,15})?:\s+\S)")
+
+
 def _belongs(par: Paragraph, line: OcrLine) -> bool:
     last = par.lines[-1]
+    if _CHAT_LINE.match(line.text) and (_CHAT_LINE.match(par.lines[0].text)
+                                        or last.text.rstrip()[-1:] in (".", "!", "?", "…")):
+        return False   # mensajes de un chat: cada uno aparte
     h = max(1.0, min(last.h, line.h))
     if not 0.6 <= line.h / max(1.0, last.h) <= 1.6:
         return False  # tamaños de letra muy distintos -> elementos distintos

@@ -30,7 +30,9 @@ import numpy as np
 log = logging.getLogger(__name__)
 
 RENDER_PX = 64          # tamaño al que se dibuja cada candidata para compararla
-MIN_SCORE = 0.3         # por debajo, ninguna se parece lo suficiente: se usa la letra normal de la app
+MIN_SCORE = 0.7         # por debajo, ninguna se parece lo suficiente (Rockwell 0,49 o Bahnschrift 0,32 para una letra
+                        # normal salían raras): se usa la letra principal del juego o la normal de la app
+SURE_SCORE = 0.8        # por debajo, si el juego usa sobre todo otra letra, se usa esa (un juego usa una o dos)
 SAMPLE_H = 48           # altura de la silueta del juego que se compara
 
 
@@ -302,24 +304,37 @@ if Signal is not None:
             """La de ese estilo o, mientras se busca, la de un estilo del mismo color y tamaño parecido."""
             if not sig:
                 return None
+            good = {k: m for k, m in self.matches.items() if m is not None and m.score >= MIN_SCORE}
+            main = self._main(good)
             if sig in self.matches:
-                return self.matches[sig]
+                m = good.get(sig)
+                if m is None:   # ninguna se parecía de verdad: la principal del juego (en frases) o la normal
+                    return main if allow_any else None
+                if m.score < SURE_SCORE and main is not None and (m.family, m.bold) != (main.family, main.bold):
+                    return main   # parecido flojo a otra letra: mejor la que usa el juego en casi todo
+                return m
             h, rest = _sig_parts(sig)
-            near = [(abs(h2 - h), m) for k, m in self.matches.items() if m is not None
-                    for h2, rest2 in [_sig_parts(k)] if rest2 == rest and abs(h2 - h) <= 3]
+            near = [(abs(h2 - h), m) for k, m in good.items() for h2, rest2 in [_sig_parts(k)]
+                    if rest2 == rest and abs(h2 - h) <= 3]
             if near:
                 return min(near, key=lambda x: x[0])[1]
             if not allow_any:
                 return None
             # Ningún estilo parecido aún: la letra que más usa este juego (mejor eso que la de Windows, que
             # desentona: los juegos suelen usar una o dos fuentes para todo)
-            found = [m for m in self.matches.values() if m is not None]
-            if not found:
+            return main
+
+        @staticmethod
+        def _main(good: dict) -> FontMatch | None:
+            """La letra que más usa el juego (con al menos dos estilos que se le parezcan de verdad)."""
+            if not good:
                 return None
             from collections import Counter
 
-            fam, _ = Counter((m.family, m.bold) for m in found).most_common(1)[0]
-            return max((m for m in found if (m.family, m.bold) == fam), key=lambda m: m.score)
+            (fam, n), = Counter((m.family, m.bold) for m in good.values()).most_common(1)
+            if n < 2 and len(good) > 1:
+                return None
+            return max((m for m in good.values() if (m.family, m.bold) == fam), key=lambda m: m.score)
 
         def offer(self, sig: str, sample, ink_h: float, line_h: float, text: str) -> None:
             """Una muestra de un estilo de texto del juego. Solo se busca una vez por estilo."""

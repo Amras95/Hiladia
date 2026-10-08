@@ -211,6 +211,8 @@ Con *Ajustes → Apariencia → «Imitar la letra del juego»*, la app compara c
 la más parecida, con el mismo alto de letra y un espaciado que iguala el ancho. La búsqueda tarda unos segundos
 la primera vez y se guarda por juego. No se «fabrica» una fuente con letras recortadas de la pantalla, porque
 la traducción necesita letras que casi nunca salen en el original (á, ñ, ¿…) y quedaría a trozos.
+Solo se usa una fuente si se parece de verdad (si no, la que usa el juego en casi todo, o la normal): un parecido
+flojo daba letras raras (Rockwell o Bahnschrift para un texto normal).
 
 ### Lo ya visto no se vuelve a traducir
 
@@ -301,7 +303,23 @@ cambio de pantalla. Si el aviso tapa parte de una frase del juego, se sigue usan
 
 ### Mucho texto en pantalla
 
-- **Texto pequeño (MMO, menús densos):** si hay mucho texto pequeño, durante un rato se lee a resolución completa.
+- **Solo se relee lo que cambia:** si cambia una parte de la pantalla (una línea nueva en el chat, un número del
+  HUD, un botón que se ilumina), solo se lee esa parte; lo demás se queda como se leyó, con su traducción. Con una
+  pantalla llena de texto, leerla entera cuesta segundos; una zona, una fracción.
+- **Scroll:** si una zona se desplaza (una web, el chat de un MMO que sube al llegar un mensaje, un registro), lo
+  ya leído se mueve con ella sin volver a leerlo ni a traducirlo, y solo se lee lo que entra nuevo.
+- **Chats:** cada mensaje («[Guild] Aldo: …», «Brina: …») es un texto aparte, aunque estén pegados y con la misma
+  letra. Dos cosas una al lado de otra que el OCR lee como una sola línea (dos paneles, una tabla) se separan.
+- **Releer por seguridad:** de vez en cuando se relee un tercio de la pantalla, igual que las zonas (leerla entera
+  de golpe a veces la lee algo distinto y las traducciones cambiaban sin motivo).
+- **Con «de golpe»:** la traducción local provisional ni se calcula (no se iba a ver) y las frases van directas a
+  DeepL, en tandas grandes cuando hay muchas y empezando por lo de arriba de la pantalla. Si al releer se agrupan
+  de otra forma unas líneas ya traducidas (dos líneas que ahora son un párrafo), siguen puestas hasta que llega la
+  traducción nueva y se cambian de una vez.
+- **Sin cinemáticas falsas:** con la pantalla llena de texto no se graban ni se reconocen cinemáticas (el chat que
+  llega solo se tomaba por frases de una cinemática).
+- **Texto pequeño (MMO, menús densos):** si hay mucho texto pequeño, se lee a resolución completa mientras siga
+  habiéndolo.
 - **Una frase, una traducción y una letra:** si el OCR lee la misma frase con alguna letra distinta, o los colores
   medidos cambian un poco, sigue siendo la misma frase: no se traduce otra vez ni cambia de letra.
 - **Texto que ya está en español:** no se traduce ni se tapa. Si la captura llega a ver nuestras propias

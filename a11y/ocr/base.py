@@ -33,6 +33,8 @@ class OcrLine:
 class OcrEngine(ABC):
     name: str = "base"
     label: str = "OCR"
+    # ¿Lee bien un trozo de la pantalla? (lectura por zonas: solo lo que ha cambiado). Los motores de verdad sí.
+    reads_regions: bool = False
 
     @classmethod
     def available(cls) -> bool:

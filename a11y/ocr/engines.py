@@ -15,10 +15,17 @@ from .base import CJK_LANGS, OcrEngine, OcrLine
 log = logging.getLogger(__name__)
 
 
+def cv2_pad(img: np.ndarray, bottom: int, right: int, color) -> np.ndarray:
+    import cv2
+
+    return cv2.copyMakeBorder(img, 0, bottom, 0, right, cv2.BORDER_CONSTANT, value=color)
+
+
 class RapidOcrEngine(OcrEngine):
     """PaddleOCR vía ONNX: offline, rápido en CPU, muy bueno con inglés y chino."""
 
     name = "rapidocr"
+    reads_regions = True
     label = "RapidOCR (offline · inglés/chino)"
 
     def __init__(self):
@@ -46,8 +53,18 @@ class RapidOcrEngine(OcrEngine):
                     engine.use_angle_cls = False
                 self._engine = engine
 
+    DET_MIN_SIDE = 736   # RapidOCR agranda la imagen hasta que su lado corto mida esto
+
     def recognize(self, image_bgr: np.ndarray) -> list[OcrLine]:
         self.warmup()
+        h, w = image_bgr.shape[:2]
+        if 0 < min(h, w) < self.DET_MIN_SIDE and max(h, w) >= 8:
+            # Un trozo de la pantalla (lectura por zonas): en vez de dejar que RapidOCR lo agrande (una franja del
+            # chat acababa 5 veces más grande: más lenta y leída distinto que la pantalla entera), se rellena con
+            # su color de fondo hasta ese tamaño. Misma escala que la lectura entera: mismo resultado.
+            edge = np.concatenate([image_bgr[0], image_bgr[-1], image_bgr[:, 0], image_bgr[:, -1]])
+            color = [int(v) for v in np.median(edge.reshape(-1, image_bgr.shape[2]), axis=0)]
+            image_bgr = cv2_pad(image_bgr, max(0, self.DET_MIN_SIDE - h), max(0, self.DET_MIN_SIDE - w), color)
         result, _elapse = self._engine(image_bgr, use_cls=False)  # el texto de juegos casi nunca está girado
         lines: list[OcrLine] = []
         for box, text, score in result or []:
@@ -72,6 +89,7 @@ class WindowsOcrEngine(OcrEngine):
     """OCR integrado de Windows 10/11. Necesita el paquete de idioma instalado en Windows."""
 
     name = "windows"
+    reads_regions = True
     label = "Windows OCR (requiere paquete de idioma)"
 
     def __init__(self, lang: str = "en"):
@@ -126,6 +144,7 @@ _TESS_LANG = {"auto": "eng", "en": "eng", "ja": "jpn", "ko": "kor", "zh-CN": "ch
 class TesseractEngine(OcrEngine):
     name = "tesseract"
     label = "Tesseract (si está instalado)"
+    reads_regions = True
 
     def __init__(self, lang: str = "en"):
         self.lang = lang

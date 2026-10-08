@@ -540,6 +540,8 @@ class MainWindow(QMainWindow):
                                                tcfg.target_lang)
                 self._book = service.book
             progress("Traduciendo")
+            # "de golpe": la traducción rápida provisional no se enseña, así que ni se calcula (va directo a la buena)
+            service.defer_fast = bool(getattr(ocfg, "instant_text", True))
             pipeline = TranslationPipeline(grabber, ocr, service, tcfg)
             if community is not None:
                 from ..cloud import CommunityUploader
@@ -1122,6 +1124,7 @@ class MainWindow(QMainWindow):
         if pipeline is not None:
             o = self.cfg.overlay
             pipeline.make_plates = o.mode == "inplace" and o.match_game_style and o.natural_background
+            pipeline.service.defer_fast = bool(getattr(o, "instant_text", True))
             pipeline.track_templates = self.tracker is not None
             if self.tracker is not None:
                 self.tracker.track_moves = o.track_motion

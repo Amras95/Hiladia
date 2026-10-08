@@ -99,3 +99,23 @@ def test_translating_hint_only_for_a_real_wait(monkeypatch):
     clock2[0] += 1.0
     ov2.update_result(StepResult(items=[pending]))
     assert not ov2._hint_on(clock2[0])
+
+
+def test_lines_regrouped_into_a_paragraph_keep_their_translation_until_the_new_one(monkeypatch):
+    """Dos líneas ya traducidas que una lectura nueva agrupa en un párrafo: siguen las dos hasta que llega la
+    traducción del párrafo y entonces se cambian de una vez (sin huecos en inglés mientras)."""
+    ov, clock = _overlay(monkeypatch)
+    a = _item("The ancient gate has been sealed", "La antigua puerta fue sellada", (10, 10, 400, 30))
+    b = _item("for a thousand years by the king.", "por el rey hace mil años.", (10, 44, 400, 30))
+    ov.update_result(StepResult(items=[a, b]))
+    for e in ov.entries.values():
+        assert not ov._held(e, clock[0])
+    both = "The ancient gate has been sealed for a thousand years by the king."
+    for _ in range(8):                           # 4 s esperando la traducción del párrafo
+        clock[0] += 0.5
+        ov.update_result(StepResult(items=[_item(both, None, (10, 10, 400, 64))]))
+        ov._expire_entries()
+    assert {"The ancient gate has been sealed", "for a thousand years by the king."} <= set(ov.entries)
+    ov.update_result(StepResult(items=[_item(both, "La antigua puerta fue sellada por el rey hace mil años.",
+                                             (10, 10, 400, 64))]))
+    assert both in ov.entries
