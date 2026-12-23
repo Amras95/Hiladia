@@ -9,4 +9,4 @@ una vez publicada (se perderían configuración, caché y glosarios).
 APP_NAME = "Hiladia"
 APP_ID = "AriadnaGuide"  # el nombre antiguo, a propósito: ahí están los datos de quien ya la usaba
 APP_TAGLINE = "Capas de accesibilidad para videojuegos"
-VERSION = "0.22.0"
+VERSION = "0.26.0"

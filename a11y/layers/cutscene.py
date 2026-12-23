@@ -46,7 +46,9 @@ ARMED_FOR = 8.0      # s que se sigue esperando la siguiente frase de la cinemá
 THUMB = (32, 18)     # miniatura de la pantalla para reconocer los segundos de antes de una cinemática
 LEAD_KEEP = 6.0      # s de miniaturas que se guardan
 LEAD_DIFF = 7.0      # diferencia media máxima (0-255) para dar por buena una miniatura
-BACKLOG_SECONDS = 90.0  # se guardan (comprimidas, en memoria) las imágenes del último minuto y medio...
+ARMED_PAUSE = 20.0   # ... si faltan frases (puede haber una escena sin texto en medio)
+BACKLOG_SECONDS = 240.0  # se guardan (comprimidas, en memoria) las imágenes de los últimos 4 minutos...
+BACKLOG_BYTES = 150_000_000  # ... mientras no ocupen más de esto...
 BACKLOG_EVERY = 0.4     # ... como mucho una cada 0,4 s, y solo cuando la pantalla cambia
 BACKLOG_BEFORE = 10.0   # al recordar una cinemática se repasa también lo que hubo hasta 10 s antes
 JUMP_EVERY = 0.1        # s: como mucho una imagen "de justo antes de un cambio grande" así de a menudo
@@ -55,6 +57,8 @@ MAX_SHOTS = 1500     # por juego
 MAX_DUR = 15.0       # s: más que esto no es lo que tarda en escribirse una frase
 ENTRIES = 40         # cinemáticas cuyo principio se vigila siempre
 RUN_IDLE = 8.0       # s sin frases nuevas: la cinemática ha terminado
+REVIEW_AFTER = 15.0  # s desde la última frase para empezar el repaso
+PAUSE_MAX = 45.0     # s: si vuelve a haber frases solas antes de esto, era una pausa y es la misma cinemática
 MIN_CHARS = 12       # frases más cortas no se recuerdan (se confundirían con el principio de otras)
 MAX_SHOWN = 20.0     # s: lo más que se mantiene una frase solo por lo que duró en pantalla la otra vez
 
@@ -138,6 +142,7 @@ class Shot:
     seen: int = 1
     last: float = 0.0      # cuándo se usó por última vez (time.time)
     shown: float = 0.0     # cuánto tiempo estuvo en pantalla (hasta la siguiente frase)
+    checked: bool = False  # leída con calma en el repaso (no solo en directo)
 
 
 @dataclass
@@ -161,6 +166,8 @@ class CutsceneMemory:
         # grabación
         self._pending: dict | None = None         # la frase de diálogo actual (su versión más completa)
         self._run: list[str] = []
+        self._run_gap = 0.0                       # s entre las dos primeras frases de esta cinemática
+        self._closed: list[str] = []              # la última cinemática cerrada (por si solo era una pausa sin texto)
         # reproducción
         self._active: tuple[int, int] | None = None   # (cinemática, frase) reconocida por última vez
         self._started: dict[str, float] = {}           # id -> cuándo se reconoció su principio
@@ -177,6 +184,7 @@ class CutsceneMemory:
         self._run_t0 = 0.0
         self._last_line_t = 0.0
         self._backlog: deque = deque()                 # (cuándo, JPEG, rect, zonas tapadas) del último minuto y medio
+        self._backlog_size = 0
         self._backlog_lock = threading.Lock()          # (la grabadora guarda imágenes desde su propio hilo)
         self._latest: tuple | None = None              # la última imagen del tramo de BACKLOG_EVERY en curso
         self._latest_tiny: np.ndarray | None = None
@@ -197,7 +205,7 @@ class CutsceneMemory:
             for sid, d in data.get("shots", {}).items():
                 self.shots[sid] = Shot(d["key"], tuple(d["rect"]), tuple(d["frame"]), float(d.get("dur", 0.0)),
                                        dict(d.get("style", {})), int(d.get("seen", 1)), float(d.get("last", 0.0)),
-                                       float(d.get("shown", 0.0)))
+                                       float(d.get("shown", 0.0)), bool(d.get("checked", False)))
             self.runs = [list(r) for r in data.get("runs", []) if r]
             self.leads = {k: v for k, v in data.get("leads", {}).items() if isinstance(v, list)}
         except Exception:
@@ -216,7 +224,7 @@ class CutsceneMemory:
             data = {"version": 1,
                     "shots": {sid: {"key": s.key, "rect": list(s.rect), "frame": list(s.frame), "dur": round(s.dur, 3),
                                     "style": s.style, "seen": s.seen, "last": round(s.last),
-                                    "shown": round(s.shown, 2)}
+                                    "shown": round(s.shown, 2), "checked": s.checked}
                               for sid, s in self.shots.items()},
                     "runs": self.runs[-400:],
                     "leads": {k: v for k, v in self.leads.items() if k.split("|") in self.runs[-400:]}}
@@ -263,13 +271,12 @@ class CutsceneMemory:
         # No hace falta que esté traducida: en las cinemáticas la frase a veces desaparece antes de que dé tiempo.
         # Se graba igual (su recorte y su texto) y se traduce después, con calma (repaso de la cinemática).
         done = [it for it in items if getattr(it, "role", "") == "dialogue" and not it.stuck
-                and it.progress is None and not getattr(it, "instant", False)
+                and it.progress is None   # (las reconocidas por su recorte también: son parte de la cinemática)
                 and not (it.translation and it.translation == it.key and not it.live)
                 and not _covered(it.rect, covered)]
         done = [it for it in done if not self._ticker(it, now) and not _ui_junk(it.key)]
         if not done:
             return
-        self._last_line_t = now
         it = max(done, key=lambda i: i.rect[2] * i.rect[3])   # la frase principal (la más grande)
         line = getattr(it, "dialog_id", "") or it.key
         started = float(getattr(it, "started", 0.0) or now)
@@ -278,11 +285,13 @@ class CutsceneMemory:
                               or ((grows_into(p["item"].key, it.key) or grows_into(it.key, p["item"].key))
                                   and same_place(p["item"].rect, it.rect))):
             if len(it.key) > len(p["item"].key):   # la misma frase, más escrita: vale la última versión
+                self._last_line_t = now
                 p.update(item=it, small=small, frame=frame_rect,
                          dur=now - p["started"] if 0 < now - p["started"] < MAX_DUR else 0.0)
             elif it.key == p["item"].key and not p.get("clean_full"):
                 p.update(small=small, frame=frame_rect, clean_full=True)   # ya entera y quieta: el mejor recorte
             return
+        self._last_line_t = now   # (una frase que sigue ahí, esperando un botón, no es texto nuevo)
         auto = p is not None and not input_watch.pressed_since(p["started"])   # ¿ha salido sola esta?
         if p is not None:
             p["shown"] = max(0.0, started - p["started"])   # lo que estuvo en pantalla, hasta que salió esta
@@ -290,6 +299,7 @@ class CutsceneMemory:
                 if not self._run:
                     self._run_lead = self._lead_for(p["started"])   # cómo era la pantalla justo antes
                     self._run_t0 = p["started"]
+                    self._run_gap = started - p["started"]
                 self._commit(p)
             if not auto and self._run:
                 self._close_run()
@@ -320,10 +330,15 @@ class CutsceneMemory:
         """¿Las frases están pasando solas ahora mismo (una cinemática en marcha)?"""
         return self._pending is not None and bool(self._pending.get("auto"))
 
+    def busy(self, now: float) -> bool:
+        """¿Hay una cinemática pasando ahora (se está grabando o reconociendo)?"""
+        return (bool(self._run) or self.auto_running()
+                or (self.armed(now) and now - self._last_line_t < REVIEW_AFTER))   # (no una frase que se queda puesta)
+
     def tick(self, now: float) -> None:
         """Cada paso: si la cinemática ya terminó (nada nuevo en un rato), se da por cerrada y se programa su
         repaso, aunque el jugador no haya pulsado nada después."""
-        if self._run and now - self._last_line_t > RUN_IDLE:
+        if (self._run or self.auto_running()) and now - self._last_line_t > RUN_IDLE:
             p = self._pending
             if p is not None and p["auto"]:
                 self._commit(p)
@@ -339,11 +354,81 @@ class CutsceneMemory:
         if not self._run or self._run[-1] != sid:
             self._run.append(sid)
 
+    def _continue_run(self) -> bool:
+        """Una escena sin texto en medio de la cinemática la daba por terminada y el resto se guardaba como otra: la
+        segunda vez no se sabía qué frase tocaba. Si esta empieza por la última frase de la que se acaba de cerrar, es
+        la misma y se guarda seguida."""
+        before = self._closed
+        if (len(self._run) < 2 or not before or before[-1] != self._run[0] or before not in self.runs
+                or self._run_gap > PAUSE_MAX
+                or set(self._run[1:]) & set(before)):   # (sus frases otra vez: se está repitiendo, no sigue)
+            return False
+        joined = before + self._run[1:]
+        i = self.runs.index(before)
+        if joined in self.runs:
+            self.runs.pop(i)
+        else:
+            self.runs[i] = joined
+        self._active = None
+        lead = self.leads.pop("|".join(before), None)
+        if lead:
+            self.leads.setdefault("|".join(joined), lead)
+        self._dirty = True
+        log.info("Cinemática recordada: %d frases (seguía la anterior)", len(joined))
+        for job in self.jobs:
+            if job["run"] == before and not job.get("frames"):   # aún sin repasar: se repasa todo de una vez
+                job["run"], job["t1"] = list(joined), time.monotonic() + 0.5
+                break
+        else:
+            self.jobs.append({"run": list(self._run), "t0": self._run_t0 - BACKLOG_BEFORE,
+                              "t1": time.monotonic() + 0.5})
+        self._closed = joined
+        self._drop_pieces(joined)
+        return True
+
+    def _drop_pieces(self, run: list[str]) -> None:
+        """Quita las cinemáticas guardadas que solo son un trozo de esta (de cuando se cortaba): si quedaran, no se
+        sabría cuál va y qué frase toca después."""
+        for r in [r for r in self.runs if r != run and len(r) < len(run)]:
+            i = 0
+            for sid in r:
+                if sid not in run[i:]:
+                    break
+                i = run.index(sid, i) + 1
+            else:
+                self.runs.remove(r)
+                lead = self.leads.pop("|".join(r), None)
+                if lead and r[0] == run[0]:   # cómo era la pantalla justo antes: vale para la entera
+                    self.leads.setdefault("|".join(run), lead)
+                self._active = None
+
+    def _known_part(self, run: list[str]) -> list[str]:
+        """El tramo de una cinemática guardada en el que salen estas frases, en este orden (aunque falte alguna)."""
+        for r in sorted(self.runs, key=len, reverse=True) if len(run) >= 2 else ():
+            at, i = [], 0
+            for sid in run:
+                if sid not in r[i:]:
+                    break
+                i = r.index(sid, i) + 1
+                at.append(i - 1)
+            else:
+                return r[at[0]:at[-1] + 1]
+        return []
+
     def _close_run(self) -> None:
-        if len(self._run) >= 2 and self._run not in self.runs:
+        known = self._known_part(self._run) or self._known_part(self._run[1:])   # (o la anterior y, otra vez, esta)
+        if self._continue_run():
+            pass
+        elif known:
+            # ya guardada (hoy quizá se han leído menos frases en directo). Si nunca se repasó, ahora es el momento
+            if not all(self.shots[s].checked for s in known if s in self.shots):
+                self.jobs.append({"run": known, "t0": self._run_t0 - BACKLOG_BEFORE, "t1": time.monotonic() + 0.5})
+        elif len(self._run) >= 2 and self._run not in self.runs:
             self.runs.append(list(self._run))
+            self._closed = list(self._run)
             if self._run_lead:
                 self.leads["|".join(self._run)] = self._run_lead
+            self._drop_pieces(self._run)
             self._dirty = True
             log.info("Cinemática recordada: %d frases", len(self._run))
             # Lo que pasó demasiado deprisa para traducirlo en directo se repasa después, con calma, con las
@@ -381,8 +466,8 @@ class CutsceneMemory:
             self._slot_t = now
         self._latest_tiny = tiny
         self._latest = (now, img.copy(), tuple(frame_rect), tuple(tuple(int(v) for v in c[:4]) for c in covered))
-        while self._backlog and now - self._backlog[0][0] > BACKLOG_SECONDS:
-            self._backlog.popleft()
+        while self._backlog and (now - self._backlog[0][0] > BACKLOG_SECONDS or self._backlog_size > BACKLOG_BYTES):
+            self._backlog_size -= len(self._backlog.popleft()[1])
 
     def _flush_latest(self) -> None:
         import cv2
@@ -394,9 +479,13 @@ class CutsceneMemory:
         ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 88])
         if ok:
             self._backlog.append((t, jpg, fr, cov))
+            self._backlog_size += len(jpg)
 
-    def take_job(self) -> dict | None:
-        """Siguiente cinemática que repasar, con sus imágenes (o None)."""
+    def take_job(self, now: float | None = None) -> dict | None:
+        """Siguiente cinemática que repasar, con sus imágenes (o None). Con `now`, espera un poco desde la última frase:
+        quizá solo es una pausa y la cinemática sigue."""
+        if not self.jobs or (now is not None and now - self._last_line_t < REVIEW_AFTER):
+            return None
         with self._backlog_lock:
             self._flush_latest()
             backlog = list(self._backlog)
@@ -426,9 +515,21 @@ class CutsceneMemory:
         sids = _dedupe([self._alias.get(x, x) for x in sids])
         if len(sids) < 2:
             return 0
-        if old in self.runs:
-            i = self.runs.index(old)
-            self.runs[i] = sids
+        first = (job.get("frames") or [(0.0,)])[0][0]
+        if first > job.get("t0", 0.0) + BACKLOG_BEFORE + 1.0:
+            # cinemática muy larga: del principio ya no quedaban imágenes. Lo que se leyó en directo se queda
+            start = next((old.index(x) for x in sids if x in old), len(old))
+            sids = _dedupe(old[:start] + sids)
+        part = next(((i, j) for i, r in enumerate(self.runs) for j in range(len(r) - len(old) + 1)
+                     if old and r[j:j + len(old)] == old), None)
+        if part is not None:   # (puede ser solo una parte de una cinemática más larga: el resto se queda)
+            i, j = part
+            whole = self.runs[i]
+            old, sids = whole, _dedupe(whole[:j] + sids + whole[j + len(old):])
+            if sids != whole and sids in self.runs:
+                self.runs.pop(i)
+            else:
+                self.runs[i] = sids
         elif sids not in self.runs:
             self.runs.append(sids)
         lead = self.leads.pop("|".join(old), None)
@@ -443,6 +544,7 @@ class CutsceneMemory:
                 thumbs.append(cv2.resize(small, THUMB, interpolation=cv2.INTER_AREA).astype(int).ravel().tolist())
         if thumbs or lead:
             self.leads["|".join(sids)] = thumbs or lead
+        self._drop_pieces(sids)
         self.consolidate()
         self._dirty = True
         self.save(force=True)
@@ -461,6 +563,7 @@ class CutsceneMemory:
         if old is not None:
             old.seen += 1
             old.last = time.time()
+            old.checked |= exact
             if shown and (exact or not old.shown):   # el repaso lo mide mejor que lo visto en directo
                 old.shown = shown
             self._dirty = True
@@ -481,7 +584,7 @@ class CutsceneMemory:
             style = {"bg": list(st.bg), "fg": list(st.fg), "line_h": st.line_h, "lines": st.lines, "sig": st.sig,
                      "highlights": [list(c) for c in getattr(st, "highlights", [])]}
         self.shots[sid] = Shot(it.key, tuple(it.rect), tuple(frame_rect), dur if 0 < dur < MAX_DUR else 0.0,
-                               style, 1, time.time(), shown)
+                               style, 1, time.time(), shown, exact)
         self._tpl[sid] = tpl
         if self.root is not None:
             try:
@@ -537,8 +640,9 @@ class CutsceneMemory:
                 continue
             if ns != no and abs(len(ns) - len(no)) <= 3 and len(ns) >= MIN_CHARS \
                     and SequenceMatcher(None, ns, no).ratio() >= 0.9:
-                # la misma frase con una letra mal leída ("Kagami!!!" / "Kagamil!!"): se queda la más vista
-                if (s.seen, s.shown) < (o.seen, o.shown):
+                # la misma frase con una letra mal leída ("Kagami!!!" / "Kagamil!!"): se queda la leída con calma en
+                # el repaso y, si no, la más vista
+                if (s.checked, s.seen, s.shown) < (o.checked, o.seen, o.shown):
                     self._merge(sid, oid)
                     return self._absorb(oid)
                 self._merge(oid, sid)
@@ -588,6 +692,7 @@ class CutsceneMemory:
         k.last = max(k.last, g.last)
         k.shown = max(k.shown, g.shown)
         k.dur = max(k.dur, g.dur)
+        k.checked |= g.checked
         self._tpl.pop(gone, None)
         self._masks.pop(gone, None)
         self._hold.pop(gone, None)
@@ -620,7 +725,7 @@ class CutsceneMemory:
         if runs != self.runs:
             self._active = None
         self.runs, self.leads = runs, leads
-        self._run = fix(self._run)
+        self._run, self._closed = fix(self._run), fix(self._closed)
         for job in self.jobs:
             job["run"] = fix(job["run"])
         self._dirty = True
@@ -662,9 +767,22 @@ class CutsceneMemory:
         self._started.pop(sid, None)
         try:
             if self._active is not None and self.runs[self._active[0]][self._active[1]] == sid:
-                self._active = None
+                self._active_until = now   # (por dónde iba no se olvida: la siguiente puede ser la que toca)
         except IndexError:
             self._active = None
+
+    def follow(self, keys: list[str], now: float) -> None:
+        """El OCR ha leído una frase de una cinemática recordada: se sigue desde ahí."""
+        if self.armed(now):
+            return
+        for k in keys:
+            sid = shot_id(k)
+            if sid not in self.shots or self._reject.get(sid, 0.0) > now:
+                continue
+            for r in range(len(self.runs) - 1, -1, -1):
+                if sid in self.runs[r][:-1]:
+                    self._active, self._active_until = (r, self.runs[r].index(sid)), now + ARMED_PAUSE
+                    return
 
     def watch(self, small: np.ndarray, frame_rect: tuple, now: float, covered: list | tuple = ()) -> list[Hit]:
         """¿Está empezando a salir (o ya está) alguna frase de una cinemática recordada?
@@ -715,16 +833,20 @@ class CutsceneMemory:
                 min_pw = max(MIN_PREFIX_ARMED if soon else MIN_PREFIX_PX, int(tw * (0.0 if soon else PREFIX)))
                 if min_pw >= tw:
                     continue
-                widths = sorted({min_pw, *(int(tw * f) for f in (0.85, 0.7, 0.55, 0.4, 0.3, 0.2, 0.12)
+                # varias líneas: mientras se escribe la primera, la segunda aún no está. Se compara solo la primera
+                rows = max(1, int(shot.style.get("lines", 1) or 1))
+                first_h = th if rows == 1 else max(8, int(th / rows))
+                fy1 = min(H, ry + first_h + MARGIN)
+                widths = sorted({min_pw, *((tw,) if rows > 1 else ()), *(int(tw * f) for f in (0.85, 0.7, 0.55, 0.4, 0.3, 0.2, 0.12)
                                            if int(tw * f) > min_pw)}, reverse=True)
                 need = MATCH_ARMED if soon else MATCH_PREFIX
                 evidence = 0
                 for pw in widths:
-                    pre = tpl[:, :pw]
+                    pre = tpl[:first_h, :pw]
                     if float(pre.std()) < 8:
                         continue
-                    pwin = small[y0:y1, x0:min(W, rx + pw + MARGIN)]
-                    if pwin.shape[1] < pw:
+                    pwin = small[y0:fy1, x0:min(W, rx + pw + MARGIN)]
+                    if pwin.shape[1] < pw or pwin.shape[0] < first_h:
                         continue
                     _, score, _, ploc = cv2.minMaxLoc(cv2.matchTemplate(pwin, pre, cv2.TM_CCOEFF_NORMED))
                     if score >= need:
@@ -753,7 +875,8 @@ class CutsceneMemory:
                 self._complete[hit.sid] = now
             if self._active is None or (r, i) >= self._active or self._active[0] != r:
                 self._active = (r, i)
-            self._active_until = now + ARMED_FOR
+            last = self._active[1] >= len(self.runs[self._active[0]]) - 1
+            self._active_until = now + (ARMED_FOR if last else ARMED_PAUSE)
             shot.last = time.time()
             hits.append(hit)
         # Una frase reconocida no se suelta por un fotograma en el que no se reconozca (un destello, una letra

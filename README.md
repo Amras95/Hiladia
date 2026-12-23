@@ -246,9 +246,15 @@ Mientras pasa una cinemática (las frases cambian sin que pulses nada) no se tra
 se va escribiendo («Anoche me» → «Anoche me fui a» → «Anoche me fui a dormir»): se ve que es la misma frase
 creciendo y solo se traduce cuando deja de crecer. Aunque desaparezca antes de que dé tiempo a traducirla, se graba
 igual. Si una cinemática pasa tan deprisa que no da tiempo a traducirla entera, la app guarda (en memoria, comprimidas)
-las imágenes del último minuto y medio. Cuando la pantalla se queda quieta, repasa con calma esas imágenes
-(desde unos segundos antes de que empezara), lee todas sus frases y las traduce, así que la próxima vez salen
-todas al instante.
+las imágenes de los últimos minutos (4 como mucho, y hasta 150 MB). Cuando la cinemática termina (unos 15 s sin frases
+nuevas), las repasa con calma, aunque el juego siga en movimiento: de cada frase lee solo la imagen en la que está
+completa, y espera a que lleguen las traducciones. La próxima vez salen todas al instante. Lo grabado con versiones
+anteriores se repasa la próxima vez que pase. Una escena sin texto en medio (menos de 45 s) no la parte en dos.
+
+**La primera vez** no hay nada guardado, así que se vigilan las letras del cuadro de diálogo (sin OCR, casi no cuesta):
+en cuanto dejan de salir se lee la frase entera, y si acaba en punto su traducción se pide ya. Suele salir alrededor de un
+segundo después de que el juego termine de escribirla. Si la frase se va antes, o no da tiempo a leerla, se queda a un
+lado (*frases rápidas a un lado*, Ctrl+Alt+F).
 
 **Se graba imagen a imagen y se queda solo la frase completa.** Mientras pasa (o puede estar pasando) una
 cinemática, la app guarda unas 15 imágenes por segundo con su propia captura, aparte de la lectura con OCR (que
