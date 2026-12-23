@@ -1,4 +1,4 @@
-# Ariadna Guide
+# Hiladia
 
 Capas de accesibilidad para videojuegos, de menos a más intrusivas. La app nunca
 toca el juego: no inyecta código ni lee memoria. Solo mira la pantalla y dibuja
@@ -12,7 +12,9 @@ encima, así que no debería dar problemas con los sistemas antitrampas.
 | 4 · Control con la mirada | Webcam y seguimiento de la mirada, con controles en pantalla | Pendiente |
 
 > El nombre visible está en `APP_NAME` (`a11y/__init__.py`). `APP_ID` es el nombre de la carpeta de datos: no lo cambies
-> después de publicar la app, o se perderán la configuración, la caché y los glosarios.
+> después de publicar la app, o se perderán la configuración, la caché y los glosarios. Por eso sigue siendo
+> `AriadnaGuide`: hasta la 0.20.0 la app se llamaba Ariadna Guide. También se conservan los formatos `ariadna-…/1` de las
+> fan-traducciones, para que los paquetes ya hechos sigan valiendo.
 
 ## Instalación (Windows 10 2004+ / 11)
 
@@ -22,9 +24,9 @@ encima, así que no debería dar problemas con los sistemas antitrampas.
 
 ### Ejecutable (.exe)
 
-Ejecuta **`build_exe.bat`**. Instala lo necesario si hace falta y genera `dist\AriadnaGuide\AriadnaGuide.exe`, más un acceso
-directo *Ariadna Guide* en la carpeta del proyecto. Para usar el `.exe` no hace falta Python. Si quieres llevarlo a otro
-PC, copia la carpeta `dist\AriadnaGuide` entera.
+Ejecuta **`build_exe.bat`**. Instala lo necesario si hace falta y genera `dist\Hiladia\Hiladia.exe`, más un acceso
+directo *Hiladia* en la carpeta del proyecto. Para usar el `.exe` no hace falta Python. Si quieres llevarlo a otro
+PC, copia la carpeta `dist\Hiladia` entera.
 
 Equivalente manual:
 ```bat
@@ -36,9 +38,9 @@ python -m a11y
 
 ### Instalador para probarla en otros PC
 
-`build_installer.bat` crea `dist\AriadnaGuide-Setup-<versión>.exe`: un instalador normal (asistente en español,
+`build_installer.bat` crea `dist\Hiladia-Setup-<versión>.exe`: un instalador normal (asistente en español,
 accesos directos en el menú Inicio y en el escritorio, desinstalable desde *Configuración → Aplicaciones*). No
-necesita Python ni permisos de administrador; se instala en `%LOCALAPPDATA%\Programs\Ariadna Guide`. La primera vez
+necesita Python ni permisos de administrador; se instala en `%LOCALAPPDATA%\Programs\Hiladia`. La primera vez
 instala NSIS (el programa que fabrica el instalador) con winget.
 
 Como el instalador no está firmado, Windows SmartScreen puede avisar: *Más información → Ejecutar de todas formas*.

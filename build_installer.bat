@@ -1,5 +1,5 @@
 @echo off
-rem Crea dist\AriadnaGuide-Setup-<version>.exe: un instalador para dar a quien vaya a probar la app.
+rem Crea dist\Hiladia-Setup-<version>.exe: un instalador para dar a quien vaya a probar la app.
 rem Quien lo reciba solo tiene que abrirlo (no necesita Python ni permisos de administrador).
 setlocal
 cd /d "%~dp0"
@@ -25,10 +25,10 @@ if not defined MAKENSIS (
 )
 
 echo [3/3] Creando el instalador %VER%...
-"%MAKENSIS%" /V2 /DVERSION=%VER% installer\AriadnaGuide.nsi || goto :error
+"%MAKENSIS%" /V2 /DVERSION=%VER% installer\Hiladia.nsi || goto :error
 
 echo.
-echo Listo: dist\AriadnaGuide-Setup-%VER%.exe
+echo Listo: dist\Hiladia-Setup-%VER%.exe
 echo Pasaselo a quien lo vaya a probar. Como no esta firmado, Windows puede avisar
 echo ("Windows protegio su PC"): hay que pulsar "Mas informacion" ^> "Ejecutar de todas formas".
 pause

@@ -212,7 +212,7 @@ class OverlayBase(QWidget):
             return
         font = self._font(max(16, self.cfg.font_size + 6))
         p.setFont(font)
-        text = "✓ Ariadna Guide se ve encima del juego"
+        text = "✓ Hiladia se ve encima del juego"
         br = QFontMetrics(font).boundingRect(text)
         box = QRectF(0, 0, br.width() + 48, br.height() + 32)
         box.moveCenter(QRectF(self.rect()).center())

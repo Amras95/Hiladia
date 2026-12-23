@@ -208,7 +208,7 @@ class DeepLTranslator(Translator):
         try:
             r = self._session.post(f"https://{host}/v2/glossaries", timeout=10,
                                    headers={"Authorization": f"DeepL-Auth-Key {self.api_key}"},
-                                   json={"name": "Ariadna Guide", "entries_format": "tsv", "entries": tsv,
+                                   json={"name": "Hiladia", "entries_format": "tsv", "entries": tsv,
                                          "source_lang": src.split("-")[0].lower(),
                                          "target_lang": tgt.split("-")[0].lower()})
             ok = r.status_code in (200, 201)

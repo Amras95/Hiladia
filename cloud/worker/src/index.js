@@ -1,4 +1,4 @@
-// Ariadna Guide · traducciones de la comunidad (Cloudflare Worker + D1)
+// Hiladia · traducciones de la comunidad (Cloudflare Worker + D1)
 //
 //   POST /v1/contribute            la app sube lo que ha traducido (huella del original + traducción)
 //   GET  /v1/pack/:game/:src/:tgt  paquete con la mejor traducción de cada línea (formato de fan-traducción)
@@ -16,7 +16,7 @@ const LANG_RE = /^[a-z]{2,3}(-[A-Za-z]{2,4})?$/;
 const HASH_RE = /^[0-9a-f]{20}$/;
 const CLIENT_RE = /^[0-9a-f-]{16,64}$/;
 
-const PRIVACY = `Ariadna Guide · traducciones de la comunidad
+const PRIVACY = `Hiladia · traducciones de la comunidad
 
 Si activas "Compartir mis traducciones", la app envía, de los textos de los juegos que traduces:
   - una huella (hash) de cada texto original, que no permite publicar el texto del juego,
@@ -138,7 +138,7 @@ async function pack(env, gameId, src, tgt) {
     name: "Traducciones de la comunidad",
     game: { title: game.title, process: game.process ? [game.process] : [], wikidata: game.qid },
     source_lang: src, target_lang: tgt,
-    authors: ["Comunidad de Ariadna Guide"], version: String(game.updated),
+    authors: ["Comunidad de Hiladia"], version: String(game.updated),
     license: "", url: "",
     community: true,
     glossary: [],

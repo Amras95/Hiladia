@@ -6,7 +6,7 @@ carpeta de datos y el identificador de Windows, así que conviene no cambiarlo
 una vez publicada (se perderían configuración, caché y glosarios).
 """
 
-APP_NAME = "Ariadna Guide"
-APP_ID = "AriadnaGuide"
+APP_NAME = "Hiladia"
+APP_ID = "AriadnaGuide"  # el nombre antiguo, a propósito: ahí están los datos de quien ya la usaba
 APP_TAGLINE = "Capas de accesibilidad para videojuegos"
-VERSION = "0.20.0"
+VERSION = "0.21.0"

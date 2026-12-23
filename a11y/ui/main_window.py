@@ -1028,7 +1028,7 @@ class MainWindow(QMainWindow):
         if self.worker is None:
             QTimer.singleShot(5300, lambda: self.overlay.hide() if self.worker is None and self.overlay
                               and not getattr(self.overlay, "edit_mode", False) else None)
-        self.statusBar().showMessage("Mira el juego: debería verse «Ariadna Guide se ve encima del juego». "
+        self.statusBar().showMessage("Mira el juego: debería verse «Hiladia se ve encima del juego». "
                                      "Si no aparece, el juego está tapando el overlay.", 8000)
 
     # ============================================================ overlay
@@ -1225,7 +1225,7 @@ class MainWindow(QMainWindow):
             if self.narrator is not None and info.fandom_wikis:
                 self.narrator.wikis = list(info.fandom_wikis)
             name = info.label or info.query
-            self.statusBar().showMessage(f"Ariadna Guide conoce ya {n} nombres de «{name}» (personajes, lugares "
+            self.statusBar().showMessage(f"Hiladia conoce ya {n} nombres de «{name}» (personajes, lugares "
                                          "y conceptos): no se traducirán.", 12000)
             self.lookup_finished.emit(game)
 

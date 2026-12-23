@@ -113,15 +113,15 @@ class Glossary:
                 lang: str = "en") -> list[str]:
         """Analiza textos nuevos del juego. Devuelve los términos recién aprendidos."""
         learned: list[str] = []
-        with self._lock:
+        # `with self._db` cierra siempre la transacción: el INSERT OR IGNORE la abre aunque el texto ya estuviera, y si
+        # se queda abierta bloquea la escritura a cualquier otra instancia de la app ("database is locked").
+        with self._lock, self._db:
             terms = self._load(game)
-            changed = False
             for text in texts:
                 h = hashlib.sha1(text.encode("utf-8")).hexdigest()[:20]
                 cur = self._db.execute("INSERT OR IGNORE INTO glossary_seen (game, h) VALUES (?, ?)", (game, h))
                 if cur.rowcount == 0:
                     continue  # el mismo texto ya se contó (otra vez en pantalla, otra sesión...)
-                changed = True
                 touched: set[str] = set()
                 for t in terms.values():
                     if t.status != "manual" and lowercase_occurs(t.term, text):
@@ -146,8 +146,6 @@ class Glossary:
                         t.status = "candidate"  # resultó ser una palabra normal ("date")
                         self.version += 1
                     self._save(game, t)
-            if changed:
-                self._db.commit()
         return learned
 
     # ------------------------------------------------------------- queries

@@ -1,4 +1,4 @@
-"""Genera index.json para un repositorio de fan-traducciones de Ariadna Guide.
+"""Genera index.json para un repositorio de fan-traducciones de Hiladia.
 
 Uso (desde la raíz del repositorio de fan-traducciones):
     python build_fan_index.py --base-url https://raw.githubusercontent.com/<usuario>/<repo>/main/packs

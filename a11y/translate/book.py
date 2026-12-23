@@ -36,7 +36,7 @@ IMAGES = "imagenes"
 FUZZY = 0.9          # parecido mínimo para dar por buena una frase del libro leída con alguna letra distinta
 SAVE_EVERY = 4.0     # s: como mucho se escribe el archivo así de a menudo
 RELOAD_EVERY = 3.0   # s: cada cuánto se mira si lo has editado fuera de la app
-HEADER = ("# Libro de traducciones de Ariadna Guide. Una línea por frase: original<TAB>traducción<TAB>estado"
+HEADER = ("# Libro de traducciones de Hiladia. Una línea por frase: original<TAB>traducción<TAB>estado"
           "<TAB>imagen.\n# estado: auto (del traductor) o tuya (corregida a mano: manda siempre). Puedes editarlo "
           "con cualquier editor; guarda en UTF-8.\n")
 

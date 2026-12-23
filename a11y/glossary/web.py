@@ -21,7 +21,7 @@ from .extract import CONNECTORS, has_uncommon_word, is_common_word
 log = logging.getLogger(__name__)
 
 WIKIDATA_API = "https://www.wikidata.org/w/api.php"
-USER_AGENT = "AriadnaGuide/0.5 (accessibility overlay for games; https://github.com/)"
+USER_AGENT = "Hiladia/0.5 (accessibility overlay for games; https://github.com/)"
 P_CHARACTERS, P_SERIES, P_FRANCHISE, P_FANDOM, P_GENDER = "P674", "P179", "P8345", "P4073", "P21"
 P_PARTS = "P527"  # "tiene partes": los juegos de una colección
 # sexo o género en Wikidata: mujer, mujer trans / hombre, hombre trans

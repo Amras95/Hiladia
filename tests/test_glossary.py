@@ -230,3 +230,18 @@ def test_common_word_learned_as_part_of_a_known_name(tmp_path):
     for t in ["Wait, Date!", "Where did Date go?", "Only Date knows."]:
         g.observe([t])
     assert "Date" in g.protector().terms  # "Date" a secas también, porque es parte de "Kaname Date"
+
+
+def test_repeated_text_does_not_lock_other_instance(tmp_path):
+    """Con la app abierta dos veces, releer un texto ya visto en una no puede dejar bloqueado el glosario de la otra."""
+    path = tmp_path / "g.sqlite"
+    a, b = Glossary(path), Glossary(path)
+    b._db.execute("PRAGMA busy_timeout=100")
+    try:
+        a.observe("G", ["Talk to Kaname Date now."], 3)
+        a.observe("G", ["Talk to Kaname Date now."], 3)  # repetido: no hay nada nuevo que guardar
+        b.record_lines("G", ["Otra frase"])
+        assert b.lines("G") == ["Otra frase"]
+    finally:
+        a.close()
+        b.close()

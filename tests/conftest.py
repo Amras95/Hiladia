@@ -4,8 +4,14 @@ Sin esto, los temporizadores de overlays de pruebas anteriores se disparan cuand
 de Qt, y si el recolector de basura los destruye justo entonces, Qt falla (segfault) al entregar el evento.
 """
 import gc
+import os
+import sys
 
 import pytest
+
+if sys.platform == "win32":
+    # En modo "offscreen" Qt no encuentra las fuentes de Windows y mide las letras con unas anchuras inventadas
+    os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))
 
 
 @pytest.fixture(autouse=True)

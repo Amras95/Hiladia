@@ -1,5 +1,5 @@
 @echo off
-rem Genera dist\AriadnaGuide\AriadnaGuide.exe (no hace falta Python para usar el .exe resultante)
+rem Genera dist\Hiladia\Hiladia.exe (no hace falta Python para usar el .exe resultante)
 cd /d "%~dp0"
 if not exist .venv\Scripts\python.exe (
     call install.bat nopause || goto :error
@@ -9,25 +9,25 @@ python tools\ensure_deps.py || goto :error
 python -m pip install --upgrade pyinstaller || goto :error
 
 rem Si la app sigue abierta (por ejemplo, en la bandeja del sistema), Windows no deja borrar el .exe anterior
-tasklist /fi "imagename eq AriadnaGuide.exe" 2>nul | find /i "AriadnaGuide.exe" >nul && (
-    echo Cerrando Ariadna Guide, que sigue abierta...
-    taskkill /im AriadnaGuide.exe /f >nul 2>nul
+tasklist /fi "imagename eq Hiladia.exe" 2>nul | find /i "Hiladia.exe" >nul && (
+    echo Cerrando Hiladia, que sigue abierta...
+    taskkill /im Hiladia.exe /f >nul 2>nul
     timeout /t 2 /nobreak >nul
 )
-if exist dist\AriadnaGuide (
-    rmdir /s /q dist\AriadnaGuide 2>nul
-    if exist dist\AriadnaGuide (
+if exist dist\Hiladia (
+    rmdir /s /q dist\Hiladia 2>nul
+    if exist dist\Hiladia (
         echo.
-        echo No se puede borrar dist\AriadnaGuide: algun archivo sigue en uso.
-        echo Cierra Ariadna Guide ^(icono de la bandeja ^> Salir^) y cualquier explorador abierto en esa carpeta,
+        echo No se puede borrar dist\Hiladia: algun archivo sigue en uso.
+        echo Cierra Hiladia ^(icono de la bandeja ^> Salir^) y cualquier explorador abierto en esa carpeta,
         echo y vuelve a ejecutar build_exe.bat.
         goto :error
     )
 )
 
 python -m PyInstaller --noconfirm --clean --windowed ^
-    --name AriadnaGuide ^
-    --icon assets\ariadna_guide.ico ^
+    --name Hiladia ^
+    --icon assets\hiladia.ico ^
     --collect-all rapidocr_onnxruntime ^
     --collect-data wordfreq ^
     --collect-all ctranslate2 ^
@@ -36,18 +36,18 @@ python -m PyInstaller --noconfirm --clean --windowed ^
     --add-data "a11y\translate\argos_index.json;a11y\translate" ^
     --collect-all winocr ^
     --collect-submodules winrt ^
-    ariadna_guide.py || goto :error
+    hiladia.py || goto :error
 
 rem Acceso directo en la carpeta del proyecto
 powershell -NoProfile -Command ^
-  "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%~dp0Ariadna Guide.lnk');" ^
-  "$s.TargetPath='%~dp0dist\AriadnaGuide\AriadnaGuide.exe';" ^
-  "$s.WorkingDirectory='%~dp0dist\AriadnaGuide';" ^
-  "$s.IconLocation='%~dp0assets\ariadna_guide.ico';$s.Save()"
+  "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%~dp0Hiladia.lnk');" ^
+  "$s.TargetPath='%~dp0dist\Hiladia\Hiladia.exe';" ^
+  "$s.WorkingDirectory='%~dp0dist\Hiladia';" ^
+  "$s.IconLocation='%~dp0assets\hiladia.ico';$s.Save()"
 
 echo.
-echo Listo: dist\AriadnaGuide\AriadnaGuide.exe  (y el acceso directo "Ariadna Guide" en esta carpeta)
-echo Para llevarlo a otro PC copia la carpeta dist\AriadnaGuide entera
+echo Listo: dist\Hiladia\Hiladia.exe  (y el acceso directo "Hiladia" en esta carpeta)
+echo Para llevarlo a otro PC copia la carpeta dist\Hiladia entera
 echo o crea un instalador con build_installer.bat.
 if /i not "%~1"=="nopause" pause
 exit /b 0

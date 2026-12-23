@@ -43,7 +43,7 @@ class RegistryEntry:
 
 def parse_index(data: dict, registry_url: str) -> list[RegistryEntry]:
     if not isinstance(data, dict) or data.get("format") != INDEX_FORMAT:
-        raise ValueError("El repositorio no tiene un índice de Ariadna Guide válido")
+        raise ValueError("El repositorio no tiene un índice de Hiladia válido")
     out = []
     for p in data.get("packs", []):
         try:
@@ -62,7 +62,7 @@ def parse_index(data: dict, registry_url: str) -> list[RegistryEntry]:
 def _get_json(url: str, timeout: float = 15):
     import requests
 
-    r = requests.get(url, timeout=timeout, headers={"User-Agent": "AriadnaGuide"})
+    r = requests.get(url, timeout=timeout, headers={"User-Agent": "Hiladia"})
     r.raise_for_status()
     return r.json()
 

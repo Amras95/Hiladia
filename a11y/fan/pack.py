@@ -96,7 +96,7 @@ class FanPack:
         except json.JSONDecodeError as exc:
             raise PackError(f"No es un JSON válido: {exc}") from exc
         if not isinstance(data, dict) or data.get("format") != FORMAT:
-            raise PackError("No es un paquete de fan-traducción de Ariadna Guide (falta \"format\": "
+            raise PackError("No es un paquete de fan-traducción de Hiladia (falta \"format\": "
                             f"\"{FORMAT}\")")
         for k in ("id", "name", "game", "target_lang"):
             if not data.get(k):
