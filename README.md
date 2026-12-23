@@ -1,14 +1,22 @@
 # Hiladia
 
 Capas de accesibilidad para videojuegos, de menos a más intrusivas. La app nunca
-toca el juego: no inyecta código ni lee memoria. Solo mira la pantalla y dibuja
-encima, así que no debería dar problemas con los sistemas antitrampas.
+inyecta código en el juego ni lee su memoria: mira la pantalla y dibuja encima.
+
+[![Invítame a un Ko-fi](https://img.shields.io/badge/Ko--fi-Apoyar%20Hiladia-FF5E5B?logo=kofi&logoColor=white)](https://ko-fi.com/amrasmithandir95)
+
+**[Descargar Hiladia para Windows](https://github.com/Amras95/Hiladia/releases/latest)** (el archivo `Hiladia-Setup-….exe`).
+Es gratis. Si te ayuda, puedes apoyarla en [Ko-fi](https://ko-fi.com/amrasmithandir95).
+
+**La excepción es la capa 3 (juego a una mano), solo si eliges *Reasignar*:** recibe tus pulsaciones y envía otras al
+juego. Está apagada de partida, avisa antes de activarse y no funciona si detecta un antitrampas. Que no lo detecte no
+asegura que esté permitido: en juegos en línea, mira antes sus normas.
 
 | Capa | Qué hace | Estado |
 |---|---|---|
 | 1 · Traducción en pantalla | OCR del juego y traducción en un panel que deja pasar los clics | **Hecha** |
 | 2 · Avisos de ataques | Patrones de enemigos guardados en local y aviso de la zona que hay que esquivar | Pendiente |
-| 3 · Juego a una mano | Reasignar y simplificar controles | Pendiente |
+| 3 · Juego a una mano | Lleva los controles a las teclas que mejor te vengan, con guía o reasignando | **Primera versión** (los grupos de MMORPG, sin probar aún en un juego) |
 | 4 · Control con la mirada | Webcam y seguimiento de la mirada, con controles en pantalla | Pendiente |
 
 > El nombre visible está en `APP_NAME` (`a11y/__init__.py`). `APP_ID` es el nombre de la carpeta de datos: no lo cambies
@@ -16,7 +24,7 @@ encima, así que no debería dar problemas con los sistemas antitrampas.
 > `AriadnaGuide`: hasta la 0.20.0 la app se llamaba Ariadna Guide. También se conservan los formatos `ariadna-…/1` de las
 > fan-traducciones, para que los paquetes ya hechos sigan valiendo.
 
-## Instalación (Windows 10 2004+ / 11)
+## Instalación desde el código (Windows 10 2004+ / 11)
 
 1. Instala Python 3.11 o 3.12 desde python.org (marca *Add to PATH*).
 2. Haz doble clic en **`install.bat`**. Crea `.venv` e instala todo (la primera vez tarda unos minutos).
@@ -35,6 +43,15 @@ py -3 -m venv .venv
 pip install -r requirements.txt -r requirements-optional.txt
 python -m a11y
 ```
+
+### Publicar una versión
+
+`publicar.bat` genera el instalador, sube el código a `main` y crea la versión en GitHub (*Releases*). Quien tenga Hiladia
+instalada verá el aviso al abrirla y se actualizará con un clic. Pide confirmación antes de publicar. La primera vez instala
+GitHub CLI y abre el navegador para iniciar sesión. Todos los cambios tienen que estar en un commit.
+
+La app mira en GitHub al abrirse (se quita en *Ajustes → Esta aplicación*). Solo instala lo que se publica en este repositorio y
+si su huella SHA-256 coincide.
 
 ### Instalador para probarla en otros PC
 
@@ -69,6 +86,43 @@ Como el instalador no está firmado, Windows SmartScreen puede avisar: *Más inf
 | `Ctrl+Alt+M` | Marcar «aquí ha pasado algo raro» (grabando la depuración) |
 
 Se pueden cambiar en *Aplicación → Ajustes → Atajos*.
+
+### Juego a una mano (capa 3)
+
+1. Abre el juego, elígelo en la lista por su título (o pulsa **Elegir aplicación abierta…** y búscalo con miniaturas). Cada juego guarda su perfil.
+2. Elige una plantilla:
+   - **Movilidad reducida:** pocas teclas juntas. `W` y `S` andan, `A` y `D` giran la cámara, `R` y `F` miran arriba y abajo,
+     `E` usa y `Q` abre una lista con todo lo demás. Con la mano derecha: `I` `K`, `J` `L`, `Y` `H`, `O` y `U`. Un toque hace un paso; mantener la tecla sigue hasta soltarla. Con
+     **Elegir teclas pulsándolas…** valen las que mejor te salgan, con cualquier mano, y bastan cinco o menos.
+   - **General:** para la mano izquierda o la derecha, solo con teclado, alternando con el ratón o solo con el ratón.
+     Solo con teclado, `A` y `D` te mueven de lado si estás quieto y giran la cámara mientras vas hacia delante. Con
+     `Espacio`, WASD pasa a mover la cámara.
+   - **MMORPG:** dieciséis habilidades con cuatro teclas. `Q`, `E`, `R` y `F` abren los grupos «Atacar», «Curar», «Defensa» y
+     «Otros»; con uno abierto, esas mismas teclas usan sus habilidades, una por pulsación. `G` lo cierra. Los grupos se
+     cambian en **Editar todo… → Grupos**. En juegos que prohíben herramientas externas, como Final Fantasy XIV, usa la guía.
+3. Elige cómo llega al juego:
+   - **Guía:** te dice qué tecla poner a cada acción en los ajustes del juego. Hiladia no toca nada.
+   - **Reasignar:** Hiladia cambia las teclas mientras juegas. Solo así hay pasos, lista de acciones, segunda capa y teclas
+     que se quedan puestas con una pulsación.
+4. En **Editar todo… → Teclas del juego**, comprueba que las teclas coinciden con los controles del juego. Ahí también se
+   graban combinaciones propias, como `Ctrl+3`.
+
+| Tecla | Qué hace |
+|---|---|
+| Mantener `Esc` 2 segundos | **Parada de emergencia:** suelta todo y desactiva la capa |
+| `F1` (`F12` con la mano derecha) | Pausar y seguir |
+
+- **Una pulsación, una acción.** No hay secuencias ni repeticiones automáticas.
+- **Tramos cortos:** avanzar un poco y pararse solo está disponible si marcas que juegas sin otras personas.
+- **Teclas de cada juego:** Hiladia envía las más habituales. En Final Fantasy VII Rebirth pone ya las suyas; en los demás,
+  si una acción no hace nada, graba la correcta en **Editar todo… → Teclas del juego**.
+- **Solo teclado y ratón:** no cambia los botones de un mando.
+- **Si parece que no hace nada:** el estado dice cuántas pulsaciones ha recibido y enviado, y si está esperando a otro programa.
+- **Velocidad de giro:** se cambia con la barra de la capa, también mientras juegas.
+- **Pulsaciones tolerantes:** se pueden ignorar los roces y los toques repetidos (*Movimiento y tolerancia*).
+- **Se para sola** al salir del juego, y suelta todo si Hiladia falla o se cierra.
+- **No funciona** con juegos abiertos como administrador. Algunos juegos ven los botones del ratón aunque Hiladia los use:
+  en «Solo ratón», quítales antes su función en los ajustes del juego.
 
 ### Traductores
 
@@ -474,6 +528,8 @@ a11y/
   __main__.py            arranque (python -m a11y)
   config.py              configuración JSON en %APPDATA%
   platform/win32.py      ctypes: ventanas, PrintWindow, overlay, atajos globales
+  platform/input_remap.py  capa 3: ganchos de teclado y ratón en un proceso aparte
+  onehand/               capa 3: acciones, perfiles, plantillas, motor, guía y antitrampas (sin Windows ni Qt)
   capture/               fuentes (pantallas/ventanas) y captura de la zona
   ocr/                   motores OCR y agrupación en párrafos
   translate/             traductores, caché SQLite y servicio
@@ -483,7 +539,7 @@ a11y/
 tests/                   tests del pipeline y del glosario (python -m pytest -q)
 ```
 
-Para añadir las capas 2–4: crea el módulo en `a11y/layers/`, márcalo como `available=True` en `LAYERS` y añade
+Para añadir las capas 2 y 4: crea el módulo en `a11y/layers/`, márcalo como `available=True` en `LAYERS` y añade
 su sección en `ui/main_window.py`.
 
 ## Limitaciones conocidas

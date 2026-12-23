@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import logging
 import logging.handlers
+import multiprocessing
 import sys
 
-from . import APP_ID, APP_NAME
+from . import APP_ID, APP_NAME, updater
 from .config import AppConfig, app_data_dir
 
 
@@ -20,6 +21,7 @@ def _setup_logging() -> None:
 
 
 def main() -> int:
+    multiprocessing.freeze_support()   # el .exe se vuelve a abrir como proceso aparte (capa 3)
     _setup_logging()
     if sys.platform == "win32":
         import ctypes
@@ -48,6 +50,9 @@ def main() -> int:
 
     win = MainWindow(cfg)
     win.show()
+    updater.clean()
+    if cfg.ui.check_updates:
+        win.updates.check()
     app.aboutToQuit.connect(lambda: cfg.save())
     return app.exec()
 

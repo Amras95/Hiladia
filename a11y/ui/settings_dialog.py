@@ -651,6 +651,9 @@ class SettingsDialog(QDialog):
         self.tray = QCheckBox("Al cerrar, seguir en la bandeja del sistema")
         self.tray.setChecked(u.minimize_to_tray)
         f.addRow(self.tray)
+        self.updates = QCheckBox("Al abrir, mirar en GitHub si hay una versión nueva (nunca se instala sola)")
+        self.updates.setChecked(u.check_updates)
+        f.addRow(self.updates)
         return w
 
     # ------------------------------------------------------------- save
@@ -726,4 +729,5 @@ class SettingsDialog(QDialog):
         u.font_size = self.ui_font.value()
         u.high_contrast = self.high_contrast.isChecked()
         u.minimize_to_tray = self.tray.isChecked()
+        u.check_updates = self.updates.isChecked()
         self.accept()

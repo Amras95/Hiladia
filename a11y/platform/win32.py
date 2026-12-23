@@ -202,8 +202,11 @@ def _is_cloaked(hwnd) -> bool:
     return res == 0 and cloaked.value != 0
 
 
-def list_windows() -> list[WindowInfo]:
-    """Ventanas de aplicación visibles, filtradas como hace Discord / Alt+Tab."""
+def list_windows(everything: bool = False) -> list[WindowInfo]:
+    """Ventanas de aplicación visibles, filtradas como hace Discord / Alt+Tab.
+
+    Con `everything` salen también las que se suelen descartar (flotantes, ocultas por Windows o sin título): hay juegos así.
+    """
     if not IS_WINDOWS:
         return []
     own_pid = os.getpid()
@@ -213,20 +216,22 @@ def list_windows() -> list[WindowInfo]:
         try:
             if not user32.IsWindowVisible(hwnd):
                 return True
-            if user32.GetWindow(hwnd, GW_OWNER):
+            title, minimized = _window_text(hwnd).strip(), bool(user32.IsIconic(hwnd))
+            if _class_name(hwnd) in _IGNORED_CLASSES:
                 return True
-            ex = _GetWindowLongPtr(hwnd, GWL_EXSTYLE)
-            if ex & WS_EX_TOOLWINDOW:
-                return True
-            if _is_cloaked(hwnd):
-                return True
-            title = _window_text(hwnd).strip()
-            if not title or _class_name(hwnd) in _IGNORED_CLASSES:
-                return True
+            normal = bool(title) and not (user32.GetWindow(hwnd, GW_OWNER) or _is_cloaked(hwnd)
+                                          or _GetWindowLongPtr(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW)
+            if not normal:
+                if not everything:
+                    return True
+                rect = window_rect(hwnd)             # las diminutas nunca son un juego
+                if not minimized and (rect is None or rect[2] < 200 or rect[3] < 150):
+                    return True
             pid = window_pid(hwnd)
             if pid == own_pid:
                 return True
-            result.append(WindowInfo(int(hwnd), title, process_name(pid), bool(user32.IsIconic(hwnd))))
+            process = process_name(pid)
+            result.append(WindowInfo(int(hwnd), title or process or "Ventana sin título", process, minimized))
         except Exception:  # nunca dejar que una ventana rara rompa la enumeración
             log.debug("Error enumerando ventana", exc_info=True)
         return True

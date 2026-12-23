@@ -53,9 +53,9 @@ def list_monitors() -> list[CaptureSource]:
     return out
 
 
-def list_windows() -> list[CaptureSource]:
+def list_windows(everything: bool = False) -> list[CaptureSource]:
     return [CaptureSource("window", w.title, hwnd=w.hwnd, process=w.process, minimized=w.minimized)
-            for w in win32.list_windows()]
+            for w in win32.list_windows(everything)]
 
 
 def resolve_source(cfg: SourceConfig) -> CaptureSource | None:
