@@ -161,6 +161,16 @@ def _integrity(process_handle) -> int | None:
         kernel32.CloseHandle(token)
 
 
+def foreground_pid() -> int:
+    if not IS_WINDOWS:
+        return 0
+    pid = W.DWORD()
+    hwnd = user32.GetForegroundWindow()
+    if hwnd:
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return pid.value
+
+
 def can_send_to(pid: int) -> bool | None:
     """¿Deja Windows enviar teclas a ese programa? No, si tiene más permisos. None = no se ha podido saber."""
     if not IS_WINDOWS:
@@ -220,6 +230,7 @@ class _Worker:  # pragma: no cover - requiere Windows
         self.hooks: list = []
         self.procs = (HOOKPROC(self._keyboard), HOOKPROC(self._mouse))
         self.reason = "closed"
+        self.count = [0, 0]               # pulsaciones recibidas y enviadas: solo cuántas, nunca cuáles
         self._sent = None
         self._stale: set[str] = set()     # teclas pulsadas desde antes: no indican que se haya perdido el gancho
         self._lost_since: dict[str, float] = {}
@@ -243,9 +254,15 @@ class _Worker:  # pragma: no cover - requiere Windows
 
     def _event(self, k: str, down: bool) -> bool:
         self._stale.discard(k)
+        new = down and k not in self.engine.down and self.engine.state != WAITING
         block, outs = self.engine.on_key(k, down, time.perf_counter())
-        send(outs)
+        self.count[0] += new
+        self._send(outs)
         return block
+
+    def _send(self, outs) -> None:
+        send(outs)
+        self.count[1] += sum(isinstance(o, KeyOut) and o.down for o in outs)
 
     def _sent_by_program(self, injected: int, extra: int) -> bool:
         """Lo que envían los programas (este u otros, como un teclado en pantalla) pasa sin cambios."""
@@ -315,18 +332,14 @@ class _Worker:  # pragma: no cover - requiere Windows
             send(self.engine.stop())
 
     def _focused(self) -> bool:
-        pid = W.DWORD()
-        hwnd = user32.GetForegroundWindow()
-        if hwnd:
-            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        return pid.value == self.pid
+        return foreground_pid() == self.pid
 
     def _report(self) -> None:
         s = self.engine.snapshot()
-        now = (s, tuple(self.engine.held))
+        now = (s, tuple(self.engine.held), tuple(self.count))
         if now != self._sent:
             self._sent = now
-            self.conn.send(("state", s, list(self.engine.held)))
+            self.conn.send(("state", s, list(self.engine.held), tuple(self.count)))
 
     def run(self) -> None:
         winmm.timeBeginPeriod(1)
@@ -342,7 +355,7 @@ class _Worker:  # pragma: no cover - requiere Windows
                     pass
                 now = time.perf_counter()
                 send(self.engine.set_focus(self._focused()))
-                send(self.engine.tick(now))
+                self._send(self.engine.tick(now))
                 self._check_emergency(now)
                 while self.conn.poll():
                     order = self.conn.recv()
@@ -350,7 +363,7 @@ class _Worker:  # pragma: no cover - requiere Windows
                         self.reason = "closed"
                         return
                     if isinstance(order, tuple) and order[0] == "perform":
-                        send(self.engine.perform(order[1], now))
+                        self._send(self.engine.perform(order[1], now))
                     elif isinstance(order, tuple) and order[0] == "turn_speed":
                         self.profile.turn_speed = order[1]
                     beat = now
@@ -395,7 +408,7 @@ class RemapProcess:
         child.close()
 
     def poll(self) -> list[tuple]:
-        """Novedades: ("state", Snapshot, teclas) y, una sola vez, ("end", motivo)."""
+        """Novedades: ("state", Snapshot, teclas, (recibidas, enviadas)) y, una sola vez, ("end", motivo)."""
         if self.ended:
             return []
         news: list[tuple] = []

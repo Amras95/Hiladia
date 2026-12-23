@@ -542,6 +542,24 @@ def test_hiladia_shortcuts_still_work():
     assert s.log == []
 
 
+@pytest.mark.parametrize("template", ["reduced", "general"])
+def test_camera_with_the_games_own_keys(template):
+    from a11y.onehand import games
+    p = build(template, "ff7rebirth_")
+    games.apply(p, games.find("ff7rebirth_"))
+    s = Sim(p)
+    if template == "general":
+        s.tap(SPACE)
+    left, up = ("A", "R") if template == "reduced" else ("A", "W")
+    for k, sent in ((left, "J"), (up, "I")):
+        s.down(key(k))
+        s.run(1)
+        assert s.game == {key(sent)}
+        s.up(key(k))
+        s.run(0.4)
+        assert s.game == set() and s.cam == [0, 0]
+
+
 def test_other_layers_can_ask_for_actions():
     s = reduced()
     s._apply(s.e.perform("turn_right", s.t))

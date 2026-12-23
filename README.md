@@ -78,7 +78,7 @@ Se pueden cambiar en *Aplicación → Ajustes → Atajos*.
 1. Abre el juego, elígelo en la lista por su título (o pulsa **Elegir aplicación abierta…** y búscalo con miniaturas). Cada juego guarda su perfil.
 2. Elige una plantilla:
    - **Movilidad reducida:** pocas teclas juntas. `W` y `S` andan, `A` y `D` giran la cámara, `R` y `F` miran arriba y abajo,
-     `E` usa y `Q` abre una lista con todo lo demás. Un toque hace un paso; mantener la tecla sigue hasta soltarla. Con
+     `E` usa y `Q` abre una lista con todo lo demás. Con la mano derecha: `I` `K`, `J` `L`, `Y` `H`, `O` y `U`. Un toque hace un paso; mantener la tecla sigue hasta soltarla. Con
      **Elegir teclas pulsándolas…** valen las que mejor te salgan, con cualquier mano, y bastan cinco o menos.
    - **General:** para la mano izquierda o la derecha, solo con teclado, alternando con el ratón o solo con el ratón.
      Solo con teclado, `A` y `D` te mueven de lado si estás quieto y giran la cámara mientras vas hacia delante. Con
@@ -100,6 +100,10 @@ Se pueden cambiar en *Aplicación → Ajustes → Atajos*.
 
 - **Una pulsación, una acción.** No hay secuencias ni repeticiones automáticas.
 - **Tramos cortos:** avanzar un poco y pararse solo está disponible si marcas que juegas sin otras personas.
+- **Teclas de cada juego:** Hiladia envía las más habituales. En Final Fantasy VII Rebirth pone ya las suyas; en los demás,
+  si una acción no hace nada, graba la correcta en **Editar todo… → Teclas del juego**.
+- **Solo teclado y ratón:** no cambia los botones de un mando.
+- **Si parece que no hace nada:** el estado dice cuántas pulsaciones ha recibido y enviado, y si está esperando a otro programa.
 - **Velocidad de giro:** se cambia con la barra de la capa, también mientras juegas.
 - **Pulsaciones tolerantes:** se pueden ignorar los roces y los toques repetidos (*Movimiento y tolerancia*).
 - **Se para sola** al salir del juego, y suelta todo si Hiladia falla o se cierra.

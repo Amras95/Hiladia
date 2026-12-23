@@ -23,6 +23,13 @@ def test_general_template_is_complete(hand, mode):
         assert {"move_forward", "attack", "interact", "jump", "layer"} <= set(first)
 
 
+def test_reduced_template_for_the_right_hand():
+    p, left = build("reduced", "x", "right"), build("reduced", "x")
+    assert [p.key_for(a) for a in ("advance", "turn_left", "move_back", "turn_right")] == [key(c) for c in "IJKL"]
+    assert [b[0] for b in p.bindings.values()] == REDUCED_ROLES and not set(p.bindings) & set(left.bindings)
+    assert p.pause_key == key("F12") and all(any(keys.adjacent(a, b) for b in p.bindings) for a in p.bindings)
+
+
 def test_reduced_template_is_under_one_hand():
     p = build("reduced", "x")
     assert [b[0] for b in p.bindings.values()] == REDUCED_ROLES
@@ -119,6 +126,21 @@ def test_damaged_groups_are_completed():
 def test_mmo_guide_gives_the_first_group_direct_keys():
     rows = {r.action: r for r in guide_rows(build("mmo", "x"))}
     assert [rows[f"skill{n}"].key for n in range(1, 6)] == ["Q", "E", "R", "F", ""] and "group1" not in rows
+
+
+def test_known_game_keys_are_put_once_and_respect_changes():
+    from a11y.onehand import games
+    g = games.find("ff7rebirth_", "")
+    assert g is games.find("x", "FINAL FANTASY VII REBIRTH  ") and games.find("ff7remake_", "FINAL FANTASY VII REMAKE") is None
+    p = build("general", "ff7rebirth_")
+    p.actions["map"].chord = [key("N")]
+    assert games.apply(p, g)
+    assert p.actions["interact"].chord == [key("F")] and p.actions["map"].chord == [key("N")]
+    p.actions["interact"].chord = [key("E")]         # a partir de aquí manda quien juega, aunque vuelva a la de siempre
+    assert not games.apply(p, g) and p.actions["interact"].chord == [key("E")]
+    for known in games.KNOWN:
+        assert all(valid_chord([key(k)]) for _n, k, _t in known.actions.values())
+        assert all(a in known.actions or a in p.actions for a in known.extra_list)
 
 
 def test_anticheat_names():

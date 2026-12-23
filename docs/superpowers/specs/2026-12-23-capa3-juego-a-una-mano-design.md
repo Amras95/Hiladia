@@ -73,7 +73,7 @@ cualquier idioma de teclado.
 > tecla, no se miraba arriba ni abajo y la mano no llegaba. De partida ahora son `W` avanzar, `S` atrás, `A`/`D` girar, `R`/`F`
 > mirar arriba y abajo, `E` usar y `Q` lista. **Un toque hace un paso y mantener sigue hasta soltar** (se puede quitar). Mientras
 > se mantiene avanzar, girar no lo para. Con la lista abierta, avanzar y atrás la recorren y `E` usa la elegida. El asistente deja
-> saltarse teclas: sin «atrás», la lista funciona como en la tabla. La repetición se ignora por debajo de 150 ms.
+> saltarse teclas. Con la mano derecha son `I` `K` `J` `L`, `Y`/`H`, `O` y `U`. Sin «atrás», la lista funciona como en la tabla. La repetición se ignora por debajo de 150 ms.
 
 | Tecla | Qué hace | Con la lista abierta |
 |---|---|---|

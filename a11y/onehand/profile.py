@@ -53,6 +53,7 @@ class Profile:
     emergency_key: str = ESC
     emergency_ms: int = 2000
     chat_pause: bool = False
+    known_keys: str = ""              # juego conocido cuyas teclas ya se han puesto (ver games.py)
     guide_done: list[str] = field(default_factory=list)
     version: int = VERSION
 
@@ -111,6 +112,8 @@ class Profile:
             v = getattr(self, name)
             ok = isinstance(v, (int, float)) and not isinstance(v, bool)
             setattr(self, name, max(lo, min(hi, int(v))) if ok else base[name].default)
+        if not isinstance(self.known_keys, str):
+            self.known_keys = ""
         for name, f in base.items():
             if isinstance(f.default, bool):
                 setattr(self, name, getattr(self, name) is True)

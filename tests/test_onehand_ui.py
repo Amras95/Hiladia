@@ -117,6 +117,33 @@ def test_picker_can_show_every_window(app, monkeypatch):
     assert asked == [False, True] and d.chosen.hwnd == 5
 
 
+def test_says_what_is_going_on(section, monkeypatch):
+    assert "no cambia ninguna tecla" in section.status.text()
+    remap(section)
+    assert "no para mando" in section.status.text()
+    section.profile.risk_accepted = True
+    section.start()
+    section.process.news = [("state", Snapshot("waiting"), [], (0, 0))]
+    monkeypatch.setattr(sec.input_remap, "foreground_pid", lambda: 77)
+    monkeypatch.setattr(sec.win32, "process_name", lambda pid: "otro_juego.exe")
+    for _ in range(10):
+        section._poll()
+    assert "otro_juego.exe" in section.status.text()
+    section.process.news = [("state", Snapshot("active"), [], (5, 4))]
+    section._poll()
+    assert "recibidas: 5, enviadas al juego: 4" in section.status.text()
+
+
+def test_known_game_gets_its_keys(section, monkeypatch):
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    section._use_window(WindowInfo(3, "FINAL FANTASY VII REBIRTH", "ff7rebirth_.exe", False))
+    assert section.profile.actions["interact"].chord == [key("F")]
+    section.template_combo.setCurrentIndex(section.template_combo.findData("general"))
+    section._change_template()
+    p = section.store.load("ff7rebirth_")
+    assert p.turn_method == "keys" and p.actions["map"].chord == [key("Tab")] and "reload" in p.list_items
+
+
 def test_starts_in_guide_mode_and_never_active(section, monkeypatch):
     assert section.profile.route == "guide" and section.process is None
     shown = []
@@ -187,6 +214,14 @@ def test_turn_speed_changes_while_playing(section):
     assert section.process.speed == 2200 and section.profile.turn_speed == 2200
     section._choose_game()
     assert section.store.load("juego").turn_speed == 2200
+
+
+def test_choosing_the_right_hand(section, monkeypatch):
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    assert not section.hand_combo.isHidden()
+    section.hand_combo.setCurrentIndex(section.hand_combo.findData("right"))
+    section._change_template()
+    assert section.store.load("juego").key_for("advance") == key("I")
 
 
 def test_back_to_the_template(section, monkeypatch):

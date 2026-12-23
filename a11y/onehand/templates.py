@@ -16,10 +16,11 @@ def _bind(rows) -> dict[str, list[str]]:
     return {key(k): [a, b] for k, a, b in rows}
 
 
-def reduced(game: str = "General") -> Profile:
-    """W, A, S, D y sus vecinas, sin mover la mano. Se cambian pulsando otras en el asistente."""
-    return Profile(game=game, template="reduced", list_items=[a for a in _LIST if a != "interact"],
-                   bindings=_bind(zip("WADEQSRF", REDUCED_ROLES, [""] * 8)), repeat_ms=150, min_press_ms=80,
+def reduced(game: str = "General", hand: str = "left") -> Profile:
+    """W, A, S, D y sus vecinas (o I, J, K, L), sin mover la mano. Se cambian pulsando otras en el asistente."""
+    left = hand == "left"
+    return Profile(game=game, template="reduced", hand=hand, pause_key=key("F1" if left else "F12"), list_items=[a for a in _LIST if a != "interact"],
+                   bindings=_bind(zip("WADEQSRF" if left else "IJLOUKYH", REDUCED_ROLES, [""] * 8)), repeat_ms=150, min_press_ms=80,
                    hold_extends=True, turn_px=200, turn_speed=1200)
 
 
@@ -62,4 +63,4 @@ def mmo(game: str = "General", hand: str = "left") -> Profile:
 def build(template: str, game: str = "General", hand: str = "left", mode: str = "keyboard") -> Profile:
     if template == "mmo":
         return mmo(game, hand)
-    return reduced(game) if template == "reduced" else general(game, hand, mode)
+    return reduced(game, hand) if template == "reduced" else general(game, hand, mode)

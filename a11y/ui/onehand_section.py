@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -10,7 +11,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QGridLayou
 
 from ..config import AppConfig, app_data_dir
 from ..glossary import game_id_for
-from ..onehand import Profile, ProfileStore, TEMPLATES, anticheat, build
+from ..onehand import Profile, ProfileStore, TEMPLATES, anticheat, build, games
 from ..onehand.templates import MODES
 from ..platform import input_remap, win32
 from ..platform.input_remap import RemapProcess, key_label
@@ -83,6 +84,9 @@ class OneHandSection(QFrame):
         self._picked: win32.WindowInfo | None = None   # la elegida a mano: puede no salir en la lista normal
         self._pid = 0
         self._ticks = 0
+        self._count = (0, 0)                           # pulsaciones recibidas y enviadas
+        self._state = ""
+        self._other = ""                               # programa que está delante en lugar del juego
         self._timer = QTimer(self, interval=100, timeout=self._poll)
         self.setProperty("role", "card")
         self._build()
@@ -214,8 +218,14 @@ class OneHandSection(QFrame):
             self.status.setText("")
         self.profile = (self.store.load(game) or build("reduced", game)) if game else None
         if game:
+            self._known_keys(self.profile)
+        if game:
             self.cfg.onehand.game = game
         self._sync()
+
+    def _known_keys(self, p: Profile) -> None:
+        w = self.game_combo.currentData()
+        games.apply(p, games.find(p.game, w.title if w else ""))
 
     def _sync(self) -> None:
         p, on = self.profile, self.process is not None
@@ -225,7 +235,7 @@ class OneHandSection(QFrame):
         self.game_combo.setEnabled(not on)
         self.refresh_btn.setEnabled(not on)
         self.guide_btn.setEnabled(p is not None)
-        self.speed.setEnabled(p is not None and p.route == "remap")
+        self.speed.setEnabled(p is not None and p.route == "remap" and p.turn_method != "keys")
         self.turn_btn.setEnabled(on)
         self.move_check.setEnabled(on)
         if p is not None:
@@ -239,7 +249,7 @@ class OneHandSection(QFrame):
             self.speed_value.setText(str(self.speed.value()))
             reduced = p.template == "reduced"
             self.single_check.setVisible(reduced or "step" in (p.advance, p.turn_mode))   # en los demás casos no cambia nada
-            for c, on_ in ((self.hand_combo, not reduced), (self.mode_combo, p.template == "general")):
+            for c, on_ in ((self.hand_combo, True), (self.mode_combo, p.template == "general")):
                 c.setVisible(on_)
                 self._labels[c].setVisible(on_)
             self.wizard_btn.setVisible(reduced)
@@ -251,7 +261,10 @@ class OneHandSection(QFrame):
         self.start_btn.style().polish(self.start_btn)
         if not on and not self.status.text():
             self.status.setText("Abre el juego y pulsa «Elegir aplicación abierta…»." if p is None else
-                                f"Teclas: {', '.join(key_label(k) for k in p.bindings)}")
+                                "Con la guía, Hiladia no cambia ninguna tecla: las cambias tú en los ajustes del juego. Para que "
+                                "las cambie ella, elige «Reasignar»." if guide else
+                                f"Teclas: {', '.join(key_label(k) for k in p.bindings)}. Vale para teclado y ratón, no para mando."
+                                + (f" Preparado con las teclas de {p.known_keys}." if p.known_keys else ""))
 
     # -------------------------------------------------------------- cambios
     def _keep(self, profile: Profile) -> None:
@@ -286,6 +299,7 @@ class OneHandSection(QFrame):
             return
         new = build(template, old.game, hand, mode)
         new.actions = new.actions | old.actions              # las habilidades de MMORPG solo están en su plantilla
+        self._known_keys(new)
         new.route, new.single_player, new.risk_accepted = old.route, old.single_player, old.risk_accepted
         self._keep(new)
         if new.mode == "mouse":
@@ -328,7 +342,9 @@ class OneHandSection(QFrame):
                 return
             self.profile.risk_accepted = True
             self.store.save(self.profile)
-        self._pid, self._ticks = pid, 0
+        self._pid, self._ticks, self._count, self._other = pid, 0, (0, 0), ""
+        log.info("Capa 3: activada en %s (%s), plantilla %s/%s/%s, giro %s", self.profile.game, w.process,
+                 self.profile.template, self.profile.hand, self.profile.mode, self.profile.turn_method)
         self.process = RemapProcess(self.profile, pid)
         self.panel = OneHandPanel(self.profile, self.cfg.onehand.panel_pos, not self.cfg.onehand.show_panel,
                                   self.cfg.ui.font_size)
@@ -359,6 +375,7 @@ class OneHandSection(QFrame):
         if self.process is not None:
             self.process.stop()
             self.process = None
+            log.info("Capa 3: fin (%s); pulsaciones recibidas %d, enviadas %d", reason, *self._count)
         if self.panel is not None:
             self.panel.close()
             self.panel.deleteLater()
@@ -375,17 +392,41 @@ class OneHandSection(QFrame):
         for m in self.process.poll():
             if m[0] == "state":
                 self.panel.update_state(m[1])
-                self.status.setText(f"Estado: {STATES[m[1].state].lower()}")
+                if m[1].state != self._state:
+                    log.info("Capa 3: estado %s; pulsaciones recibidas %d, enviadas %d", m[1].state, *self._count)
+                self._state, self._count = m[1].state, m[3] if len(m) > 3 else self._count
+                self._show_state()
             else:
                 self.stop(m[1])
                 return
         self._ticks += 1
+        if self._ticks % 10 == 0:
+            self._look_in_front()
         if self._ticks % 10 == 0 and not input_remap.process_path(self._pid):
             self.stop("game_closed")
         elif self._ticks % 50 == 0:
             found = anticheat.match_names(input_remap.running_processes() or [])
             if found:
                 self.stop(f"Se ha detectado un antitrampas ({', '.join(found)}): la capa se ha desactivado.")
+
+    def _show_state(self) -> None:
+        text = f"Estado: {STATES[self._state].lower()}. Pulsaciones recibidas: {self._count[0]}, enviadas al juego: {self._count[1]}."
+        if self._state == "waiting" and self._other:
+            text += (f" Delante está «{self._other}». Si ese es tu juego, desactiva y elígelo con «Elegir aplicación abierta…».")
+        self.status.setText(text)
+
+    def _look_in_front(self) -> None:
+        """Si se eligió otro programa (un lanzador, por ejemplo), la capa espera para siempre: hay que decirlo."""
+        if self._state != "waiting":
+            return
+        pid = input_remap.foreground_pid()
+        if pid in (0, self._pid, os.getpid()):
+            return                                           # se conserva el último, para leerlo al volver a Hiladia
+        name = win32.process_name(pid)
+        if name and name.lower() != "explorer.exe" and name != self._other:
+            self._other = name
+            log.info("Capa 3: esperando al juego; delante está %s", name)
+            self._show_state()
 
     # --------------------------------------------------------------- panel
     def _toggle_panel(self, on: bool) -> None:
