@@ -2,23 +2,55 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib.util
 import logging
+import os
 import shutil
 import threading
+import time
 
 import numpy as np
 
 from ..platform import IS_WINDOWS
 from .base import CJK_LANGS, OcrEngine, OcrLine
+from .memory import ReadMemory
 
 log = logging.getLogger(__name__)
+
+READ_THREADS = 4   # hilos de CPU para leer la pantalla
 
 
 def cv2_pad(img: np.ndarray, bottom: int, right: int, color) -> np.ndarray:
     import cv2
 
     return cv2.copyMakeBorder(img, 0, bottom, 0, right, cv2.BORDER_CONSTANT, value=color)
+
+
+@contextlib.contextmanager
+def _few_threads():
+    """RapidOCR no deja elegir los hilos: por defecto usa uno por núcleo y, entre tarea y tarea, se quedan dando vueltas
+    gastando CPU. Con un juego ocupando el procesador se estorban entre ellos y leer tarda hasta 5 veces más. Con pocos
+    hilos, que esperan dormidos, tarda lo mismo o menos y le deja la CPU al juego."""
+    try:
+        from rapidocr_onnxruntime import utils
+        original = utils.SessionOptions
+    except (ImportError, AttributeError):   # otra versión de RapidOCR: se queda como venga
+        yield
+        return
+
+    def options():
+        opts = original()
+        opts.intra_op_num_threads = min(READ_THREADS, os.cpu_count() or READ_THREADS)
+        opts.inter_op_num_threads = 1
+        opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        return opts
+
+    utils.SessionOptions = options
+    try:
+        yield
+    finally:
+        utils.SessionOptions = original
 
 
 class RapidOcrEngine(OcrEngine):
@@ -31,6 +63,8 @@ class RapidOcrEngine(OcrEngine):
     def __init__(self):
         self._engine = None
         self._lock = threading.Lock()
+        self._memory = ReadMemory()   # lo ya leído no se vuelve a reconocer
+        self._memory_lock = threading.Lock()
 
     @classmethod
     def available(cls) -> bool:
@@ -44,7 +78,8 @@ class RapidOcrEngine(OcrEngine):
             if self._engine is None:
                 from rapidocr_onnxruntime import RapidOCR
 
-                engine = RapidOCR()
+                with _few_threads():
+                    engine = RapidOCR()
                 # Sin el clasificador de orientación: el texto de los juegos nunca está boca abajo, y el
                 # clasificador a veces "gira" líneas largas normales (p. ej. la 2.ª línea de un diálogo),
                 # que luego no se reconocen y desaparecen. Las versiones 1.2.x ignoran use_cls=False al
@@ -65,7 +100,7 @@ class RapidOcrEngine(OcrEngine):
             edge = np.concatenate([image_bgr[0], image_bgr[-1], image_bgr[:, 0], image_bgr[:, -1]])
             color = [int(v) for v in np.median(edge.reshape(-1, image_bgr.shape[2]), axis=0)]
             image_bgr = cv2_pad(image_bgr, max(0, self.DET_MIN_SIDE - h), max(0, self.DET_MIN_SIDE - w), color)
-        result, _elapse = self._engine(image_bgr, use_cls=False)  # el texto de juegos casi nunca está girado
+        result = self._run(image_bgr)
         lines: list[OcrLine] = []
         for box, text, score in result or []:
             pts = np.asarray(box, dtype=np.float32)
@@ -79,6 +114,64 @@ class RapidOcrEngine(OcrEngine):
                 line.persp = abs(hl - hr) / max(1.0, hl, hr)
             lines.append(line)
         return lines
+
+    def text_heights(self, image_bgr: np.ndarray) -> list[float]:
+        """Alto de cada texto de la imagen, sin reconocer qué pone (mucho más rápido que leerla)."""
+        self.warmup()
+        if not hasattr(self._engine, "text_detector"):
+            return []
+        boxes, _elapse = self._engine.text_detector(image_bgr)
+        return [float(np.ptp(b[:, 1])) for b in boxes] if boxes is not None else []
+
+    def _run(self, image_bgr: np.ndarray) -> list:
+        """[esquinas, texto, puntuación] de cada texto. Hace lo mismo que llamar a RapidOCR (encontrar los textos,
+        recortarlos y reconocerlos), pero solo reconoce los que no estaban ya en la memoria."""
+        eng = self._engine
+        if not all(hasattr(eng, a) for a in ("text_detector", "text_recognizer", "get_crop_img_list", "sorted_boxes")) \
+                or min(image_bgr.shape[:2]) < self.DET_MIN_SIDE:
+            result, _elapse = eng(image_bgr, use_cls=False)  # otra versión de RapidOCR, o una imagen diminuta
+            return result or []
+        import cv2
+
+        eng.text_detector.postprocess_op.box_thresh = 0.5      # los valores con los que se llama a sí mismo
+        eng.text_detector.postprocess_op.unclip_ratio = 1.6
+        boxes, _elapse = eng.text_detector(image_bgr)
+        if boxes is None or len(boxes) < 1:
+            return []
+        boxes = eng.sorted_boxes(boxes)
+        gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
+        now = time.monotonic()
+        out: list = [None] * len(boxes)
+        new = []
+        with self._memory_lock:
+            self._memory.new_image(now)
+            for i, b in enumerate(boxes):
+                rect = self._upright(b)
+                known = self._memory.find(gray, rect, now) if rect is not None else None
+                if known is None:
+                    new.append((i, rect))
+                    continue
+                x, y, w, h = known.box   # la caja de la primera lectura: así la traducción no tiembla
+                out[i] = [[[x, y], [x + w, y], [x + w, y + h], [x, y + h]], known.text, known.score]
+        if new:
+            read, _elapse = eng.text_recognizer(eng.get_crop_img_list(image_bgr, [boxes[i] for i, _ in new]))
+            with self._memory_lock:
+                for (i, rect), (text, score) in zip(new, read):
+                    if float(score) < 0.5:
+                        continue
+                    out[i] = [boxes[i].tolist(), text, float(score)]
+                    if rect is not None:
+                        self._memory.add(gray, rect, text, float(score), now)
+        return [r for r in out if r is not None]
+
+    @staticmethod
+    def _upright(box: np.ndarray) -> tuple[int, int, int, int] | None:
+        """Caja recta (x, y, ancho, alto), o None si el texto está inclinado: ese se reconoce siempre."""
+        (ax, ay), (bx, by), (cx, cy), (dx, dy) = box
+        if max(abs(ay - by), abs(cy - dy), abs(ax - dx), abs(bx - cx)) > 2:
+            return None
+        x, y = int(min(ax, dx)), int(min(ay, by))
+        return x, y, int(max(bx, cx)) - x, int(max(cy, dy)) - y
 
 
 _WIN_LANG = {"auto": "en", "en": "en-US", "ja": "ja", "ko": "ko", "zh-CN": "zh-Hans-CN", "zh-TW": "zh-Hant-TW",

@@ -451,6 +451,9 @@ captura (mss / PrintWindow) ─► ¿ha cambiado la imagen? ─► OCR (RapidOCR
 - **Detección de cambios**: si la imagen no cambia, no se vuelve a pasar el OCR. Con un menú quieto, el consumo es casi nulo.
 - **Estabilidad**: un texto solo se traduce cuando sale igual en N lecturas seguidas. Así los diálogos que aparecen
   letra a letra no generan decenas de traducciones a medias.
+- **Memoria de lectura** (`a11y/ocr/memory.py`): con el mundo del juego en movimiento cambia toda la pantalla, pero casi
+  todo el texto es el mismo. Solo se reconoce lo nuevo; lo ya leído se compara píxel a píxel, así que un contador que
+  pasa de 3/12 a 4/12 sí se vuelve a leer. El lector usa 4 hilos de CPU como mucho, para no estorbar al juego.
 - **Caché persistente** en `%APPDATA%\AriadnaGuide\translations.sqlite`: el texto repetido (menús, objetos, frases de los NPC)
   se traduce al instante, sin conexión y sin gastar cuota.
 - La traducción se mantiene en pantalla unos segundos después de que el texto desaparezca del juego (es configurable),

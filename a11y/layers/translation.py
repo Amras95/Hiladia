@@ -17,6 +17,7 @@ import numpy as np
 
 from ..capture import Frame, Grabber
 from ..config import TranslationConfig
+from ..ocr.memory import same_text
 from ..ocr import CJK_LANGS, OcrEngine, filter_lines, group_lines, keep_paragraph, normalize
 from ..ocr.grouping import _is_label as is_label, fix_glued_words, new_sentence, strip_keycap
 from .langguess import already_in, foreign_script, unknown_ratio
@@ -1062,6 +1063,14 @@ def _rect_overlap(a, b) -> float:
     return iw * ih / small if small > 0 else 0.0
 
 
+def _covered(rect, area) -> float:
+    """Qué parte de `rect` queda dentro de `area` (0-1)."""
+    x, y, w, h = rect
+    ax, ay, aw, ah = area
+    iw, ih = min(x + w, ax + aw) - max(x, ax), min(y + h, ay + ah) - max(y, ay)
+    return iw * ih / float(max(1, w * h)) if iw > 0 and ih > 0 else 0.0
+
+
 def _style_from(d: dict) -> "TextStyle":
     """Estilo guardado (memoria de cinemáticas) -> TextStyle."""
     st = TextStyle(tuple(d.get("bg", (0, 0, 0))), tuple(d.get("fg", (255, 255, 255))), float(d.get("line_h", 30)),
@@ -1666,20 +1675,24 @@ class TranslationPipeline:
             t0 = time.perf_counter()
             was_dense = time.monotonic() < self._dense_until
             out = self._ocr(frame)
-            if not was_dense and time.monotonic() < self._dense_until:
+            if not was_dense and time.monotonic() < self._dense_until and self._full_scale < 1.0:
                 out = self._ocr(frame)   # resulta que hay mucho texto pequeño: se lee ya a tamaño real (mejor)
             self._full_secs = time.perf_counter() - t0
             self._last_full = now
         else:
             kept, regions = plan
             self.partial_reads += 1
-            out = [d for d in kept if not any(_rect_overlap(d[1], r) > 0.0 for r in regions)]
+            # se cambia por lo que se lea ahora lo que cae dentro de una zona; lo que la zona solo roza (la línea de
+            # encima del chat) se queda: ahí dentro solo se ve un trozo suyo
+            out = [d for d in kept if not any(_covered(d[1], r) >= 0.5 for r in regions)]
+            edge = [d[1] for d in out if any(_covered(d[1], r) > 0.0 for r in regions)]
             skipped = []
             for rx, ry, rw, rh in regions:
                 x0, y0 = rx - frame.left, ry - frame.top
                 sub = Frame(frame.image[y0:y0 + rh, x0:x0 + rw], rx, ry, frame.source_rect)
                 dense = time.monotonic() < self._dense_until
-                out += self._ocr(sub, scale_hint=1.0 if dense else self._full_scale)
+                out += [d for d in self._ocr(sub, scale_hint=1.0 if dense else self._full_scale)
+                        if not any(_covered(d[1], e) >= 0.5 for e in edge)]
                 skipped += self._dbg_skip
             self._dbg_skip = skipped
             out.sort(key=lambda d: (d[1][1], d[1][0]))
@@ -1734,7 +1747,10 @@ class TranslationPipeline:
             j0, j1 = max(0, int(x / (c * kx))), min(wc - 1, int((x + rw - 1) / (c * kx)))
             return slice(i0, i1 + 1), slice(j0, j1 + 1)
 
-        kept = []
+        def local(rect):
+            return rect[0] - frame.left, rect[1] - frame.top, rect[2], rect[3]
+
+        kept, lost = [], []
         for d in read:
             text, rect, st = d
             if not cells[cells_of(rect)].any():
@@ -1743,10 +1759,19 @@ class TranslationPipeline:
             if dy:
                 new = (rect[0], rect[1] + dy, rect[2], rect[3])
                 inside = frame.top <= new[1] and new[1] + new[3] <= frame.top + fh
-                if inside:
-                    sl = cells_of(new)
-                    if moved_cells[sl].any() and not rest[sl].any():
-                        kept.append((text, new, _shifted_style(st, dy)))   # se ha desplazado con el scroll
+                # se ha desplazado con el scroll: se comprueba con la propia letra (con un panel semitransparente,
+                # las zonas no lo dicen bien: se perdían líneas del chat y se quedaban otras que ya no estaban)
+                if not inside:
+                    continue
+                there = same_text(self._last_gray, local(rect), gray, local(new))
+                if there:
+                    kept.append((text, new, _shifted_style(st, dy)))
+                elif there is None:
+                    lost += [rect, new]
+        # lo que no se puede comparar (letra casi del color del fondo) se vuelve a leer: no se descarta sin mirar
+        for rect in lost:
+            if not any(_rect_overlap(rect, k[1]) > 0.5 for k in kept):
+                rest[cells_of(rect)] = True
         if dy:
             self.scroll_reads += 1
         regions = self._regions(rest, frame, kept, c * kx, c * ky)
@@ -1833,6 +1858,18 @@ class TranslationPipeline:
             return None
         return out
 
+    @staticmethod
+    def _small_text(heights: list) -> bool:
+        return len(heights) >= 10 and sorted(heights)[int(len(heights) * 0.3)] < 16
+
+    def _note_dense(self) -> bool:
+        if time.monotonic() >= self._dense_until:
+            log.info("Mucho texto pequeño en pantalla: se lee a resolución completa")
+        # (mientras siga habiendo mucho texto pequeño: leyendo por zonas, la pantalla entera se lee pocas veces y si se
+        # pasara el plazo se volvería a leer mal)
+        self._dense_until = time.monotonic() + 600.0
+        return True
+
     def _ocr(self, frame: Frame, scale_hint: float | None = None
              ) -> list[tuple[str, tuple[int, int, int, int], TextStyle]]:
         import cv2
@@ -1849,6 +1886,11 @@ class TranslationPipeline:
         elif max(h, w) > self.cfg.max_ocr_side and not dense:
             scale = self.cfg.max_ocr_side / float(max(h, w))
             img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+            heights = getattr(self.ocr, "text_heights", None)
+            if heights is not None and self._small_text(heights(img)):
+                # se nota ya antes de leer: así no se lee la pantalla dos veces (reducida y a tamaño real)
+                dense = self._note_dense()
+                scale, img = 1.0, frame.image
         if not partial:
             self._full_scale = scale
         lines = filter_lines(self.ocr.recognize(img), self.cfg.min_confidence)
@@ -1856,14 +1898,8 @@ class TranslationPipeline:
         # durante un rato se lee a resolución completa (más lento, pero se lee todo)
         if partial:
             pass   # (una zona sola no dice si la pantalla tiene mucho texto pequeño)
-        elif scale < 1.0 and len(lines) >= 10:
-            hs = sorted(l.h for l in lines)
-            if hs[int(len(hs) * 0.3)] < 16:
-                if not dense:
-                    log.info("Mucho texto pequeño en pantalla: se lee a resolución completa")
-                # (mientras siga habiendo mucho texto pequeño: leyendo por zonas, la pantalla entera se lee pocas
-                # veces y si se pasara el plazo se volvería a leer mal)
-                self._dense_until = time.monotonic() + 600.0
+        elif scale < 1.0 and self._small_text([l.h for l in lines]):
+            self._note_dense()
         elif dense and len(lines) < 6:
             self._dense_until = 0.0
         for line in lines:  # color de fondo de cada línea: separa placas de nombre, botones, etc.
