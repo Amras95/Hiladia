@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QMessageBox,
                                QPushButton, QSlider)
 
@@ -16,6 +16,7 @@ from ..platform import input_remap, win32
 from ..platform.input_remap import RemapProcess, key_label
 from .onehand_dialogs import GuideDialog, KeyWizard, ProfileEditor
 from .onehand_panel import STATES, OneHandPanel
+from .source_picker import SourcePicker
 
 log = logging.getLogger(__name__)
 ENDINGS = {
@@ -27,6 +28,25 @@ ENDINGS = {
     "hook_lost": "Windows ha dejado de avisar de las teclas y la capa se ha desactivado. Vuelve a activarla.",
     "no_hook": "Windows no ha dejado activar la capa.",
 }
+
+
+_GAME = Qt.UserRole + 1             # nombre con el que se guarda el perfil; en pantalla se ve el título
+
+
+class GameCombo(QComboBox):
+    """Vuelve a buscar los juegos abiertos cada vez que se despliega."""
+    opening = Signal()
+
+    def showPopup(self):
+        self.opening.emit()
+        super().showPopup()
+
+
+def game_text(title: str, game: str) -> str:
+    """El título es lo que se reconoce: el archivo del programa puede llamarse de cualquier manera."""
+    title = " ".join(title.split())
+    title = title if len(title) <= 60 else title[:59] + "…"
+    return title if title.lower() == game.lower() else f"{title} ({game})"
 
 
 @dataclass(frozen=True)
@@ -60,6 +80,7 @@ class OneHandSection(QFrame):
         self.profile: Profile | None = None
         self.process: RemapProcess | None = None
         self.panel: OneHandPanel | None = None
+        self._picked: win32.WindowInfo | None = None   # la elegida a mano: puede no salir en la lista normal
         self._pid = 0
         self._ticks = 0
         self._timer = QTimer(self, interval=100, timeout=self._poll)
@@ -76,8 +97,8 @@ class OneHandSection(QFrame):
         g.setVerticalSpacing(10)
         g.setColumnStretch(1, 1)
 
-        def combo(row, text, options=()):
-            c = QComboBox()
+        def combo(row, text, options=(), cls=QComboBox):
+            c = cls()
             for data, name in options:
                 c.addItem(name, data)
             c.setAccessibleName(text.rstrip(":"))
@@ -88,8 +109,9 @@ class OneHandSection(QFrame):
             g.addWidget(c, row, 1)
             return c
 
-        self.game_combo = combo(0, "Juego:")
-        self.refresh_btn = QPushButton("Buscar juegos abiertos")
+        self.game_combo = combo(0, "Juego:", cls=GameCombo)
+        self.game_combo.opening.connect(self.refresh_games)
+        self.refresh_btn = QPushButton("Elegir aplicación abierta…")
         g.addWidget(self.refresh_btn, 0, 2)
         self.template_combo = combo(1, "Plantilla:", TEMPLATES.items())
         self.hand_combo = combo(2, "Mano:", [("left", "Izquierda"), ("right", "Derecha")])
@@ -134,7 +156,7 @@ class OneHandSection(QFrame):
         g.addWidget(self.speed_value, 9, 2)
         self._save_speed = QTimer(self, interval=400, singleShot=True, timeout=lambda: self.store.save(self.profile))
 
-        self.refresh_btn.clicked.connect(self.refresh_games)
+        self.refresh_btn.clicked.connect(self._pick_game)
         self.game_combo.activated.connect(lambda _i: self._choose_game())
         for c in (self.template_combo, self.hand_combo, self.mode_combo):
             c.activated.connect(lambda _i: self._change_template())
@@ -151,22 +173,45 @@ class OneHandSection(QFrame):
         self.turn_btn.clicked.connect(self._test_turn)
 
     def refresh_games(self) -> None:
-        current = self.game_combo.currentText() or self.cfg.onehand.game
+        current = self.game_combo.currentData(_GAME) or self.cfg.onehand.game
         self.game_combo.clear()
-        for w in win32.list_windows():
+        if self._picked is not None and not win32.is_window(self._picked.hwnd):
+            self._picked = None
+        for w in [*([self._picked] if self._picked else []), *win32.list_windows()]:
             game = game_id_for(w.process, w.title)
-            if self.game_combo.findText(game) < 0:
-                self.game_combo.addItem(game, w)
-        if current and self.game_combo.findText(current) < 0:
-            self.game_combo.addItem(current, None)           # aún no está abierto: se puede preparar igualmente
-        self.game_combo.setCurrentIndex(self.game_combo.findText(current) if current else -1)
+            if self.game_combo.findData(game, _GAME) < 0:
+                self._add_game(game_text(w.title, game), game, w)
+        if current and self.game_combo.findData(current, _GAME) < 0:
+            self._add_game(f"{current} (no está abierto)", current, None)   # se puede preparar igualmente
+        self.game_combo.setCurrentIndex(self.game_combo.findData(current, _GAME) if current else -1)
         self._choose_game()
+
+    def _pick_game(self) -> None:
+        d = SourcePicker(self, game_only=True)
+        if d.exec() == QDialog.Accepted and d.chosen is not None:
+            c = d.chosen
+            self._use_window(win32.WindowInfo(c.hwnd, c.title, c.process, c.minimized))
+
+    def _use_window(self, w) -> None:
+        self._picked = w
+        self.refresh_games()
+        self.game_combo.setCurrentIndex(self.game_combo.findData(game_id_for(w.process, w.title), _GAME))
+        self._choose_game()
+        check = check_game(win32.window_pid(w.hwnd), w.process)
+        if not check.allowed:                                # mejor saberlo ya que después de preparar las teclas
+            self.status.setText(check.reason)
+
+    def _add_game(self, text: str, game: str, window) -> None:
+        self.game_combo.addItem(text, window)
+        self.game_combo.setItemData(self.game_combo.count() - 1, game, _GAME)
 
     def _choose_game(self) -> None:
         if self._save_speed.isActive():                      # que no se guarde en el juego siguiente
             self._save_speed.stop()
             self.store.save(self.profile)
-        game = self.game_combo.currentText()
+        game = self.game_combo.currentData(_GAME) or ""
+        if self.profile is None or self.profile.game != game:
+            self.status.setText("")
         self.profile = (self.store.load(game) or build("reduced", game)) if game else None
         if game:
             self.cfg.onehand.game = game
@@ -205,7 +250,7 @@ class OneHandSection(QFrame):
         self.start_btn.style().unpolish(self.start_btn)
         self.start_btn.style().polish(self.start_btn)
         if not on and not self.status.text():
-            self.status.setText("Abre el juego y pulsa «Buscar juegos abiertos»." if p is None else
+            self.status.setText("Abre el juego y pulsa «Elegir aplicación abierta…»." if p is None else
                                 f"Teclas: {', '.join(key_label(k) for k in p.bindings)}")
 
     # -------------------------------------------------------------- cambios
@@ -271,7 +316,7 @@ class OneHandSection(QFrame):
     def start(self) -> None:
         w = self.game_combo.currentData()
         if w is None or not win32.is_window(w.hwnd):
-            self.status.setText("El juego no está abierto. Ábrelo y pulsa «Buscar juegos abiertos».")
+            self.status.setText("El juego no está abierto. Ábrelo y elígelo otra vez.")
             return
         pid = win32.window_pid(w.hwnd)
         check = check_game(pid, w.process)

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt, QThread, Signal
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPixmap
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
                                QPushButton, QTabWidget, QVBoxLayout, QWidget)
 
 from ..capture import CaptureSource, list_monitors, list_windows, thumbnail
@@ -39,21 +39,22 @@ class _ThumbLoader(QThread):
             if self._stop:
                 return
             img = thumbnail(src, THUMB.width())
-            if img is not None:
-                self.loaded.emit(tab, idx, bgr_to_qimage(img))
+            self.loaded.emit(tab, idx, QImage() if img is None else bgr_to_qimage(img))
 
 
 class SourcePicker(QDialog):
-    def __init__(self, parent: QWidget | None = None):
+    def __init__(self, parent: QWidget | None = None, game_only: bool = False):
         super().__init__(parent)
-        self.setWindowTitle("Elegir qué capturar")
+        self.setWindowTitle("Elegir el juego" if game_only else "Elegir qué capturar")
         self.resize(1000, 640)
         self.chosen: CaptureSource | None = None
         self._loader: _ThumbLoader | None = None
         self._sources: dict[str, list[CaptureSource]] = {}
 
         layout = QVBoxLayout(self)
-        intro = QLabel("Elige la pantalla completa o la ventana del juego. "
+        intro = QLabel("Elige la aplicación del juego, que tiene que estar abierta. Si no la ves, marca "
+                       "«Mostrar todas las ventanas»." if game_only else
+                       "Elige la pantalla completa o la ventana del juego. "
                        "Consejo: usa el juego en modo «ventana sin bordes»; "
                        "en pantalla completa exclusiva no se pueden dibujar capas encima.")
         intro.setWordWrap(True)
@@ -76,15 +77,21 @@ class SourcePicker(QDialog):
             lw.itemActivated.connect(lambda _item: self._accept())
             self.lists[key] = lw
             self.tabs.addTab(lw, label)
+        if game_only:
+            self.tabs.setTabVisible(1, False)
         layout.addWidget(self.tabs, 1)
 
         row = QHBoxLayout()
         refresh = QPushButton("Actualizar lista")
         refresh.clicked.connect(self.refresh)
         row.addWidget(refresh)
+        self.all_check = QCheckBox("Mostrar todas las ventanas")
+        self.all_check.setToolTip("También las flotantes, las ocultas por Windows y las que no tienen título")
+        self.all_check.toggled.connect(lambda _on: self.refresh())
+        row.addWidget(self.all_check)
         row.addStretch(1)
         buttons = QDialogButtonBox()
-        ok = buttons.addButton("Usar esta fuente", QDialogButtonBox.AcceptRole)
+        ok = buttons.addButton("Usar este juego" if game_only else "Usar esta fuente", QDialogButtonBox.AcceptRole)
         ok.setProperty("role", "primary")
         buttons.addButton("Cancelar", QDialogButtonBox.RejectRole)
         buttons.accepted.connect(self._accept)
@@ -92,7 +99,7 @@ class SourcePicker(QDialog):
         row.addWidget(buttons)
         layout.addLayout(row)
 
-        if not IS_WINDOWS:
+        if not IS_WINDOWS and not game_only:
             self.tabs.setCurrentIndex(1)
         self.refresh()
 
@@ -100,7 +107,7 @@ class SourcePicker(QDialog):
         if self._loader:
             self._loader.stop()
             self._loader.wait(2000)
-        self._sources = {"windows": list_windows(), "monitors": list_monitors()}
+        self._sources = {"windows": list_windows(self.all_check.isChecked()), "monitors": list_monitors()}
         jobs = []
         for key, sources in self._sources.items():
             lw = self.lists[key]
@@ -129,6 +136,9 @@ class SourcePicker(QDialog):
         lw = self.lists[key]
         item = lw.item(idx)
         if item is None:
+            return
+        if img.isNull():
+            item.setIcon(_placeholder("Sin vista previa"))
             return
         canvas = QPixmap(THUMB)
         canvas.fill(QColor("#0B0D11"))

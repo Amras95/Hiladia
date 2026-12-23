@@ -72,6 +72,51 @@ def remap(s):
     s._quick()
 
 
+def test_games_are_shown_by_title_and_found_when_opening_the_list(section, monkeypatch):
+    c = section.game_combo
+    monkeypatch.setattr(sec.win32, "list_windows", lambda: [WindowInfo(1, "Juego", "juego.exe", False),
+                                                            WindowInfo(2, "Mi aventura", "nx64.exe", False),
+                                                            WindowInfo(3, "Protegido", "", False)])
+    c.opening.emit()                                 # se abrió después que Hiladia
+    assert [c.itemText(i) for i in range(c.count())] == ["Juego", "Mi aventura (nx64)", "Protegido"]
+    assert section.profile.game == "juego"
+    c.setCurrentIndex(1)
+    section._choose_game()
+    assert section.profile.game == section.cfg.onehand.game == "nx64"
+    monkeypatch.setattr(sec.win32, "list_windows", lambda: [])
+    c.opening.emit()
+    assert c.currentText() == "nx64 (no está abierto)" and section.profile.game == "nx64"
+
+
+def test_picking_a_window_the_list_does_not_show(section, monkeypatch, tmp_path):
+    section._use_window(WindowInfo(9, "Raro", "raro.exe", False))
+    assert section.profile.game == "raro" and section.game_combo.currentText() == "Raro"
+    section.game_combo.opening.emit()                # sigue ahí al desplegar la lista
+    assert section.profile.game == "raro" and section.game_combo.currentData().hwnd == 9
+    # otra ventana del mismo programa: manda la elegida
+    section._use_window(WindowInfo(8, "Partida", "juego.exe", False))
+    assert section.game_combo.currentData().hwnd == 8 and "antitrampas" not in section.status.text()
+    (tmp_path / "juego" / "EasyAntiCheat").mkdir()
+    section._use_window(WindowInfo(8, "Partida", "juego.exe", False))
+    assert "Easy Anti-Cheat" in section.status.text() and "guía" in section.status.text()
+    monkeypatch.setattr(sec.win32, "is_window", lambda h: False)
+    section.game_combo.opening.emit()
+    assert section.game_combo.currentData().hwnd == 1
+
+
+def test_picker_can_show_every_window(app, monkeypatch):
+    from a11y.capture import CaptureSource
+    from a11y.ui import source_picker as sp
+    asked = []
+    monkeypatch.setattr(sp, "list_windows", lambda everything=False: asked.append(everything) or [
+        CaptureSource("window", "Juego", hwnd=5, process="j.exe", minimized=True)])
+    monkeypatch.setattr(sp, "list_monitors", lambda: [])
+    d = sp.SourcePicker(game_only=True)
+    d.all_check.setChecked(True)
+    d._accept()
+    assert asked == [False, True] and d.chosen.hwnd == 5
+
+
 def test_starts_in_guide_mode_and_never_active(section, monkeypatch):
     assert section.profile.route == "guide" and section.process is None
     shown = []

@@ -75,7 +75,7 @@ Se pueden cambiar en *Aplicación → Ajustes → Atajos*.
 
 ### Juego a una mano (capa 3)
 
-1. Abre el juego, pulsa **Buscar juegos abiertos** y elígelo. Cada juego guarda su perfil.
+1. Abre el juego, elígelo en la lista por su título (o pulsa **Elegir aplicación abierta…** y búscalo con miniaturas). Cada juego guarda su perfil.
 2. Elige una plantilla:
    - **Movilidad reducida:** pocas teclas juntas. `W` y `S` andan, `A` y `D` giran la cámara, `R` y `F` miran arriba y abajo,
      `E` usa y `Q` abre una lista con todo lo demás. Un toque hace un paso; mantener la tecla sigue hasta soltarla. Con
