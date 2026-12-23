@@ -29,6 +29,8 @@ from .common import app_icon, bgr_to_qimage, stylesheet
 from .fan_dialog import FanDialog
 from .glossary_dialog import GlossaryDialog
 from .web_lookup import WebLookupThread
+from .onehand_panel import OneHandPanel
+from .onehand_section import OneHandSection
 from .overlay import InplaceOverlay, OverlayBase, PanelOverlay
 from .region_selector import RegionSelector
 from .settings_dialog import HOTKEY_LABELS, SettingsDialog
@@ -327,6 +329,12 @@ class MainWindow(QMainWindow):
 
         self.hotkey_label = _label("", "muted", wrap=True)
         v.addWidget(self.hotkey_label)
+
+        # ------------------------------------------------ capa 3: una mano
+        v.addSpacing(6)
+        v.addWidget(_label("Capa 3 · Juego a una mano", "h2"))
+        self.onehand = OneHandSection(self.cfg)
+        v.addWidget(self.onehand)
         v.addStretch(1)
 
         # ------------------------------------------------------ menús
@@ -842,7 +850,7 @@ class MainWindow(QMainWindow):
         # El panel de subtítulos no se tapa si la captura no lo ve (WGC, u oculto de las capturas): taparlo borraría
         # el texto del juego que haya debajo (con el panel abajo, el cuadro de diálogo entero)
         self._own_hwnds = [int(w.winId()) for w in QApplication.topLevelWidgets()
-                           if w.isVisible() and not isinstance(w, (OverlayBase, RegionSelector))
+                           if w.isVisible() and not isinstance(w, (OverlayBase, RegionSelector, OneHandPanel))
                            and not (isinstance(w, SubtitleLog) and (w.excluded or self._capture_mode == "wgc"))]
         self._fs_checks += 1
         if self._fs_checks % 4 == 0:  # cada 2 s
@@ -1509,6 +1517,7 @@ class MainWindow(QMainWindow):
         if getattr(self, "_shut", False):
             return
         self._shut = True
+        self.onehand.close_layer()
         if self.worker is not None:
             self.stop()
         if self.narrator is not None:
@@ -1539,6 +1548,7 @@ class MainWindow(QMainWindow):
         QMessageBox.about(self, f"Acerca de {APP_NAME}",
                           f"<b>{APP_NAME}</b> {VERSION}<br>{APP_TAGLINE}.<br><br>"
                           "Capa 1: traducción en pantalla mediante OCR, sin tocar el juego.<br>"
+                          "Capa 3: juego a una mano. Solo cambia las teclas si eliges reasignar.<br>"
                           f"Datos y caché en: {app_data_dir()}")
 
 

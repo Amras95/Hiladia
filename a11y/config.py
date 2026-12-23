@@ -138,6 +138,13 @@ class OverlayConfig:
 
 
 @dataclass
+class OneHandConfig:
+    game: str = ""                   # último juego elegido (los perfiles van en onehand/<juego>.json)
+    show_panel: bool = True          # teclas y estado en pantalla (si no, solo una marca mínima)
+    panel_pos: list[int] | None = None  # [x, y] lógicos
+
+
+@dataclass
 class HotkeyConfig:
     toggle_overlay: str = "Ctrl+Alt+T"
     toggle_running: str = "Ctrl+Alt+P"
@@ -169,6 +176,7 @@ class AppConfig:
     ui: UiConfig = field(default_factory=UiConfig)
     voice: VoiceConfig = field(default_factory=VoiceConfig)
     community: CommunityConfig = field(default_factory=CommunityConfig)
+    onehand: OneHandConfig = field(default_factory=OneHandConfig)
     config_version: int = 6
 
     # ------------------------------------------------------------------ io

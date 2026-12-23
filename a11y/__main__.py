@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import logging.handlers
+import multiprocessing
 import sys
 
 from . import APP_ID, APP_NAME
@@ -20,6 +21,7 @@ def _setup_logging() -> None:
 
 
 def main() -> int:
+    multiprocessing.freeze_support()   # el .exe se vuelve a abrir como proceso aparte (capa 3)
     _setup_logging()
     if sys.platform == "win32":
         import ctypes

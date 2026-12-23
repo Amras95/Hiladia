@@ -1,0 +1,214 @@
+"""Capa 3: interfaz. Las teclas y el juego son simulados; nunca se instalan ganchos."""
+import os
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+pytest.importorskip("PySide6")
+
+from PySide6.QtCore import QEvent, Qt  # noqa: E402
+from PySide6.QtGui import QKeyEvent  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
+
+from a11y.config import AppConfig  # noqa: E402
+from a11y.onehand import build  # noqa: E402
+from a11y.onehand.engine import Snapshot  # noqa: E402
+from a11y.onehand.keys import key, scan_of  # noqa: E402
+from a11y.platform.win32 import WindowInfo  # noqa: E402
+from a11y.ui import onehand_dialogs as dlg, onehand_section as sec  # noqa: E402
+from a11y.ui.onehand_panel import OneHandPanel, panel_html  # noqa: E402
+
+
+@pytest.fixture
+def app():
+    return QApplication.instance() or QApplication([])
+
+
+def press(w, name, repeat=False):
+    for t, f in ((QEvent.KeyPress, w.keyPressEvent), (QEvent.KeyRelease, w.keyReleaseEvent)):
+        f(QKeyEvent(t, 0, Qt.NoModifier, scan_of(key(name)), 0, 0, "", repeat))
+
+
+class FakeProcess:
+    made = []
+
+    def __init__(self, profile, pid):
+        self.news, self.stopped = [], False
+        FakeProcess.made.append(self)
+
+    def set_turn_speed(self, speed):
+        self.speed = speed
+
+    def poll(self):
+        n, self.news = self.news, []
+        return n
+
+    def stop(self):
+        self.stopped = True
+
+
+@pytest.fixture
+def section(app, tmp_path, monkeypatch):
+    monkeypatch.setenv("A11Y_DATA_DIR", str(tmp_path))
+    FakeProcess.made = []
+    monkeypatch.setattr(sec, "RemapProcess", FakeProcess)
+    monkeypatch.setattr(sec.win32, "list_windows", lambda: [WindowInfo(1, "Juego", "juego.exe", False)])
+    monkeypatch.setattr(sec.win32, "is_window", lambda h: True)
+    monkeypatch.setattr(sec.win32, "window_pid", lambda h: 42)
+    monkeypatch.setattr(sec.input_remap, "process_path", lambda pid: str(tmp_path / "juego" / "juego.exe"))
+    monkeypatch.setattr(sec.input_remap, "running_processes", lambda: ["explorer.exe"])
+    monkeypatch.setattr(sec.input_remap, "can_send_to", lambda pid: True)
+    (tmp_path / "juego").mkdir()
+    (tmp_path / "juego" / "juego.exe").touch()
+    cfg = AppConfig()
+    cfg.onehand.game = "juego"
+    s = sec.OneHandSection(cfg)
+    yield s
+    s.close_layer()
+
+
+def remap(s):
+    s.route_combo.setCurrentIndex(s.route_combo.findData("remap"))
+    s._quick()
+
+
+def test_starts_in_guide_mode_and_never_active(section, monkeypatch):
+    assert section.profile.route == "guide" and section.process is None
+    shown = []
+    monkeypatch.setattr(section, "show_guide", lambda: shown.append(1))
+    section.toggle()
+    assert shown and not FakeProcess.made
+
+
+def test_risk_must_be_accepted_once_per_game(section, monkeypatch):
+    remap(section)
+    answers, asked = [False, True], []
+    monkeypatch.setattr(section, "_accept_risk", lambda c: asked.append(1) or answers.pop(0))
+    section.toggle()
+    assert section.process is None and not section.profile.risk_accepted
+    section.toggle()
+    assert section.process is not None
+    section.toggle()
+    assert FakeProcess.made[0].stopped and section.process is None
+    section.toggle()
+    assert len(asked) == 2 and section.store.load("juego").risk_accepted
+
+
+@pytest.mark.parametrize("what", ["folder", "running", "unknown", "admin"])
+def test_blocked_without_a_way_around(section, monkeypatch, tmp_path, what):
+    remap(section)
+    section.profile.risk_accepted = True
+    if what == "folder":
+        (tmp_path / "juego" / "EasyAntiCheat").mkdir()
+    elif what == "running":
+        monkeypatch.setattr(sec.input_remap, "running_processes", lambda: ["BEService.exe"])
+    elif what == "unknown":
+        monkeypatch.setattr(sec.input_remap, "process_path", lambda pid: "")
+    else:
+        monkeypatch.setattr(sec.input_remap, "can_send_to", lambda pid: False)
+    section.toggle()
+    assert not FakeProcess.made and "guía" in section.status.text()
+
+
+def test_stops_by_itself(section, monkeypatch):
+    remap(section)
+    section.profile.risk_accepted = True
+    section.start()
+    section.process.news = [("state", Snapshot("active"), []), ("end", "emergency")]
+    section._poll()
+    assert section.process is None and "emergencia" in section.status.text()
+    section.start()
+    monkeypatch.setattr(sec.input_remap, "running_processes", lambda: ["EasyAntiCheat_EOS.exe"])
+    for _ in range(50):
+        if section.process:
+            section._poll()
+    assert section.process is None and "antitrampas" in section.status.text()
+
+
+def test_changing_template_keeps_game_keys(section, monkeypatch):
+    section.profile.actions["jump"].chord = [key("J")]
+    section.store.save(section.profile)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    section.template_combo.setCurrentIndex(section.template_combo.findData("general"))
+    section._change_template()
+    assert section.profile.template == "general" and section.profile.actions["jump"].chord == [key("J")]
+
+
+def test_turn_speed_changes_while_playing(section):
+    remap(section)
+    section.profile.risk_accepted = True
+    section.start()
+    section.speed.setValue(22)
+    assert section.process.speed == 2200 and section.profile.turn_speed == 2200
+    section._choose_game()
+    assert section.store.load("juego").turn_speed == 2200
+
+
+def test_back_to_the_template(section, monkeypatch):
+    section.profile.assign(key("P"), "advance")
+    section.profile.turn_px = 999
+    section.store.save(section.profile)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    section.reset_btn.click()
+    assert section.profile.key_for("advance") == key("W") and section.profile.turn_px == 200
+
+
+def test_wizard_confirms_by_pressing_twice(app, monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(dlg.time, "monotonic", lambda: now[0])
+    w = dlg.KeyWizard(build("reduced", "x"))
+
+    def tap(name, wait=1.0, **kw):
+        now[0] += wait
+        press(w, name, **kw)
+
+    tap("Esc")
+    assert "reservada" in w.info.text()
+    tap("K")
+    tap("K", wait=0.1)                               # rebote: no cuenta como confirmación
+    assert w.step == 0
+    tap("K", repeat=True)
+    assert w.step == 0
+    tap("K")
+    assert w.step == 1
+    tap("K")
+    assert "ya la has usado" in w.info.text()
+    tap("L")
+    assert "pegada" in w.info.text()
+    tap("L")
+    for _ in range(6):
+        w.skip()
+    assert w.p.bindings == {key("K"): ["advance", ""], key("L"): ["turn_left", ""]}
+    assert {"look_up", "look_down"} <= set(w.p.list_items)
+
+
+def test_editor_saves_a_valid_profile(app, monkeypatch):
+    e = dlg.ProfileEditor(build("general", "x"))
+    got = [[key("Ctrl"), key("3")], [key("P")]]
+    monkeypatch.setattr(dlg, "capture", lambda *a: got.pop(0))
+    monkeypatch.setattr(dlg.QInputDialog, "getText", lambda *a, **k: ("Curar", True))
+    e._add_custom()
+    e._add_key()
+    e._set_action(key("P"), 0, "custom1")
+    e._set_action(key("Q"), 0, "")
+    e.fields["step_ms"].setValue(900)
+    e._save()
+    assert e.p.bindings[key("P")] == ["custom1", ""] and e.p.bindings[key("Q")] == ["", "aim"]
+    assert e.p.actions["custom1"].chord == [key("Ctrl"), key("3")] and e.p.step_ms == 900
+    e.game.selectRow(e.game.rowCount() - 1)
+    e._remove_custom()
+    assert "custom1" not in e.p.actions
+
+
+def test_guide_and_panel_texts(app):
+    p = build("general", "x")
+    g = dlg.GuideDialog(p)
+    g.list.item(0).setCheckState(Qt.Checked)
+    assert len(g.done_actions()) == 1
+    assert "EN PAUSA" in panel_html(p, Snapshot("paused"))
+    p.actions["jump"].name = "<b>Saltar"
+    p.list_items = ["jump"]
+    html = panel_html(p, Snapshot(list_open=True))
+    assert "&lt;b&gt;Saltar" in html and "Cerrar la lista" in html
+    w = OneHandPanel(p, [99999, 99999])
+    assert any(s.geometry().contains(w.pos()) for s in app.screens())
