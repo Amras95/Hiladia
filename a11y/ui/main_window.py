@@ -7,13 +7,13 @@ import logging
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QLocale, QObject, QRect, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QKeySequence, QPainter
+from PySide6.QtCore import QLocale, QObject, QRect, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QPainter
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QMainWindow,
                                QMenu, QMessageBox, QPushButton, QScrollArea, QStatusBar, QSystemTrayIcon,
                                QVBoxLayout, QWidget)
 
-from .. import APP_NAME, APP_TAGLINE, VERSION
+from .. import APP_NAME, APP_TAGLINE, DONATE_URL, VERSION, updater
 from ..capture import REGION_PRESETS, CaptureSource, Grabber, resolve_source, source_rect
 from ..capture.wgc import available as wgc_available
 from ..config import AppConfig, app_data_dir
@@ -35,6 +35,7 @@ from .overlay import InplaceOverlay, OverlayBase, PanelOverlay
 from .region_selector import RegionSelector
 from .settings_dialog import HOTKEY_LABELS, SettingsDialog
 from .source_picker import SourcePicker
+from .update_banner import UpdateBanner
 
 log = logging.getLogger(__name__)
 
@@ -112,7 +113,7 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle(f"{APP_NAME} — {APP_TAGLINE}")
         self.setWindowIcon(app_icon())
-        self.resize(820, 860)
+        self.resize(880, 860)
         self._build_ui()
         self._build_tray()
         self.apply_theme()
@@ -134,9 +135,20 @@ class MainWindow(QMainWindow):
         v.setContentsMargins(24, 20, 24, 20)
         v.setSpacing(14)
 
-        v.addWidget(_label(APP_NAME, "title"))
+        head = QHBoxLayout()
+        head.addWidget(_label(APP_NAME, "title"))
+        head.addStretch(1)
+        self.donate_btn = QPushButton("☕ Invítame a un Ko-fi")
+        self.donate_btn.setAccessibleName("Apoyar Hiladia en Ko-fi. Abre el navegador")
+        self.donate_btn.setToolTip(f"Hiladia es gratis. Si te ayuda, puedes apoyarla en {DONATE_URL}")
+        self.donate_btn.clicked.connect(self.open_donate)
+        head.addWidget(self.donate_btn)
+        v.addLayout(head)
         v.addWidget(_label(APP_TAGLINE + ". Activa solo lo que necesites: las capas van de menos a más "
                            "intrusivas.", "muted", wrap=True))
+        self.updates = UpdateBanner()
+        self.updates.ready.connect(self._install_update)
+        v.addWidget(self.updates)
 
         # ------------------------------------------------------- capas
         v.addWidget(_label("Capas", "h2"))
@@ -353,6 +365,8 @@ class MainWindow(QMainWindow):
         m_app.addSeparator()
         m_app.addAction(QAction("&Salir", self, shortcut=QKeySequence("Ctrl+Q"), triggered=self.quit))
         m_help = menu.addMenu("A&yuda")
+        m_help.addAction(QAction("&Buscar actualizaciones", self, triggered=lambda: self.updates.check(manual=True)))
+        m_help.addAction(QAction("A&poyar Hiladia en Ko-fi", self, triggered=self.open_donate))
         m_help.addAction(QAction("&Acerca de", self, triggered=self._about))
 
         self.setStatusBar(QStatusBar())
@@ -1513,11 +1527,23 @@ class MainWindow(QMainWindow):
         self._shutdown()
         QApplication.instance().quit()
 
+    def open_donate(self) -> None:
+        QDesktopServices.openUrl(QUrl(DONATE_URL))
+
+    def _install_update(self, setup: Path) -> None:
+        try:
+            updater.install(setup)
+        except updater.UpdateError as exc:
+            self._warn(str(exc))
+            return
+        self.quit()
+
     def _shutdown(self) -> None:
         if getattr(self, "_shut", False):
             return
         self._shut = True
         self.onehand.close_layer()
+        self.updates.close_jobs()
         if self.worker is not None:
             self.stop()
         if self.narrator is not None:

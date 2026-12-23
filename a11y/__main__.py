@@ -6,7 +6,7 @@ import logging.handlers
 import multiprocessing
 import sys
 
-from . import APP_ID, APP_NAME
+from . import APP_ID, APP_NAME, updater
 from .config import AppConfig, app_data_dir
 
 
@@ -50,6 +50,9 @@ def main() -> int:
 
     win = MainWindow(cfg)
     win.show()
+    updater.clean()
+    if cfg.ui.check_updates:
+        win.updates.check()
     app.aboutToQuit.connect(lambda: cfg.save())
     return app.exec()
 

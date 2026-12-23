@@ -1,10 +1,13 @@
 @echo off
 rem Genera dist\Hiladia\Hiladia.exe (no hace falta Python para usar el .exe resultante)
 cd /d "%~dp0"
-if not exist .venv\Scripts\python.exe (
-    call install.bat nopause || goto :error
+rem En una copia de trabajo de git (worktree) se usa el entorno de la carpeta principal
+set "VENV=.venv"
+if not exist .venv\Scripts\python.exe for /f "delims=" %%g in ('git rev-parse --git-common-dir 2^>nul') do if exist "%%g\..\.venv\Scripts\python.exe" set "VENV=%%g\..\.venv"
+if not exist "%VENV%\Scripts\python.exe" (
+    call "%~dp0install.bat" nopause || goto :error
 )
-call .venv\Scripts\activate.bat
+call "%VENV%\Scripts\activate.bat"
 python tools\ensure_deps.py || goto :error
 python -m pip install --upgrade pyinstaller || goto :error
 

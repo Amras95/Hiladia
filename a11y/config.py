@@ -163,6 +163,7 @@ class UiConfig:
     font_size: int = 12
     high_contrast: bool = False
     minimize_to_tray: bool = True
+    check_updates: bool = True        # mirar en GitHub si hay una versión nueva al abrir
 
 
 @dataclass

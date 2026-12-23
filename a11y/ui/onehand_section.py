@@ -106,11 +106,13 @@ class OneHandSection(QFrame):
             for data, name in options:
                 c.addItem(name, data)
             c.setAccessibleName(text.rstrip(":"))
+            c.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)   # que un texto largo no ensanche la ventana
+            c.setMinimumContentsLength(18)
             lbl = QLabel(text)
             lbl.setBuddy(c)
             self._labels[c] = lbl
             g.addWidget(lbl, row, 0)
-            g.addWidget(c, row, 1)
+            g.addWidget(c, row, 1, 1, 1 if row == 0 else 2)     # la primera fila lleva un botón al lado
             return c
 
         self.game_combo = combo(0, "Juego:", cls=GameCombo)

@@ -65,7 +65,30 @@ VIAddVersionKey /LANG=1034 "LegalCopyright" "Hiladia"
 
 !insertmacro MUI_LANGUAGE "Spanish"
 
+Var Actualizando      ; "1" si lo ha abierto la propia app para actualizarse (/S /ABRIR)
+
+Function .onInit
+  StrCpy $Actualizando ""
+  ClearErrors
+  ${GetParameters} $0
+  ${GetOptions} $0 "/ABRIR" $1
+  IfErrors +2
+    StrCpy $Actualizando "1"
+FunctionEnd
+
+Function .onInstSuccess
+  StrCmp $Actualizando "1" 0 +2
+    Exec '"$INSTDIR\${EXE}"'
+FunctionEnd
+
+Function .onInstFailed
+  StrCmp $Actualizando "1" 0 +2
+    MessageBox MB_OK|MB_ICONSTOP "No se ha podido actualizar ${APPNAME}. Descarga el instalador y ábrelo a mano."
+FunctionEnd
+
 Function CloseRunning
+  StrCmp $Actualizando "1" 0 +2
+    Sleep 4000         ; que termine de guardar y se cierre sola
   ; Si la app está abierta (p. ej. en la bandeja del sistema) no se pueden sustituir sus archivos
   nsExec::Exec 'taskkill /im ${EXE} /f'
   Pop $0
@@ -120,6 +143,7 @@ Section "${APPNAME} (necesario)" SecMain
 SectionEnd
 
 Section "Acceso directo en el escritorio" SecDesktop
+  StrCmp $Actualizando "1" +2      ; al actualizar no se vuelve a crear si se había borrado
   CreateShortcut "$DESKTOP\${APPNAME}.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\hiladia.ico"
 SectionEnd
 

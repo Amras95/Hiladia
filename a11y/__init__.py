@@ -9,4 +9,5 @@ una vez publicada (se perderían configuración, caché y glosarios).
 APP_NAME = "Hiladia"
 APP_ID = "AriadnaGuide"  # el nombre antiguo, a propósito: ahí están los datos de quien ya la usaba
 APP_TAGLINE = "Capas de accesibilidad para videojuegos"
-VERSION = "0.24.2"
+VERSION = "0.25.0"
+DONATE_URL = "https://ko-fi.com/amrasmithandir95"

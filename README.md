@@ -3,6 +3,11 @@
 Capas de accesibilidad para videojuegos, de menos a más intrusivas. La app nunca
 inyecta código en el juego ni lee su memoria: mira la pantalla y dibuja encima.
 
+[![Invítame a un Ko-fi](https://img.shields.io/badge/Ko--fi-Apoyar%20Hiladia-FF5E5B?logo=kofi&logoColor=white)](https://ko-fi.com/amrasmithandir95)
+
+**[Descargar Hiladia para Windows](https://github.com/Amras95/Hiladia/releases/latest)** (el archivo `Hiladia-Setup-….exe`).
+Es gratis. Si te ayuda, puedes apoyarla en [Ko-fi](https://ko-fi.com/amrasmithandir95).
+
 **La excepción es la capa 3 (juego a una mano), solo si eliges *Reasignar*:** recibe tus pulsaciones y envía otras al
 juego. Está apagada de partida, avisa antes de activarse y no funciona si detecta un antitrampas. Que no lo detecte no
 asegura que esté permitido: en juegos en línea, mira antes sus normas.
@@ -19,7 +24,7 @@ asegura que esté permitido: en juegos en línea, mira antes sus normas.
 > `AriadnaGuide`: hasta la 0.20.0 la app se llamaba Ariadna Guide. También se conservan los formatos `ariadna-…/1` de las
 > fan-traducciones, para que los paquetes ya hechos sigan valiendo.
 
-## Instalación (Windows 10 2004+ / 11)
+## Instalación desde el código (Windows 10 2004+ / 11)
 
 1. Instala Python 3.11 o 3.12 desde python.org (marca *Add to PATH*).
 2. Haz doble clic en **`install.bat`**. Crea `.venv` e instala todo (la primera vez tarda unos minutos).
@@ -38,6 +43,15 @@ py -3 -m venv .venv
 pip install -r requirements.txt -r requirements-optional.txt
 python -m a11y
 ```
+
+### Publicar una versión
+
+`publicar.bat` genera el instalador, sube el código a `main` y crea la versión en GitHub (*Releases*). Quien tenga Hiladia
+instalada verá el aviso al abrirla y se actualizará con un clic. Pide confirmación antes de publicar. La primera vez instala
+GitHub CLI y abre el navegador para iniciar sesión. Todos los cambios tienen que estar en un commit.
+
+La app mira en GitHub al abrirse (se quita en *Ajustes → Esta aplicación*). Solo instala lo que se publica en este repositorio y
+si su huella SHA-256 coincide.
 
 ### Instalador para probarla en otros PC
 
