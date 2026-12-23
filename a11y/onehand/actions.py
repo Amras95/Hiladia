@@ -20,6 +20,8 @@ class Action:
 SPECIAL = {"advance": "Avanzar", "layer": "Cambiar de capa", "list": "Lista de acciones",
            "turn_left": "Girar a la izquierda", "turn_right": "Girar a la derecha",
            "look_up": "Mirar arriba", "look_down": "Mirar abajo", "close": "Cerrar la lista"}
+# Abren un grupo de habilidades; con él abierto, las mismas cuatro teclas usan las suyas
+GROUPS = ("group1", "group2", "group3", "group4")
 TURNS = {"turn_left": (-1, 0), "turn_right": (1, 0), "look_up": (0, -1), "look_down": (0, 1)}
 
 

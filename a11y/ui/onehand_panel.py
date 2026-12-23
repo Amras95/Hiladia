@@ -8,6 +8,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 from ..onehand import Profile
+from ..onehand.actions import GROUPS
 from ..onehand.engine import Snapshot
 from ..platform import IS_WINDOWS, win32
 from ..platform.input_remap import key_label
@@ -30,6 +31,13 @@ def panel_html(p: Profile, s: Snapshot, compact: bool = False) -> str:
             rows.append(f"<div style='font-size:20pt; font-weight:700; color:{ACCENT}'>▶ {name}</div>"
                         if i == s.list_index else f"<div style='font-size:16pt'>&nbsp;&nbsp;&nbsp;{name}</div>")
         return title + "".join(rows)
+    if s.group:                                              # se ve también con el panel recogido: hace falta para elegir
+        g = p.groups[s.group - 1]
+        rows = [f"<tr><td><b>[{escape(key_label(p.key_for(gk)))}]</b>&nbsp;</td><td>{escape(p.action_name(a))}</td></tr>"
+                for gk, a in zip(GROUPS, g["items"]) if a and p.key_for(gk)]
+        out = f"<br>Cerrar: {escape(key_label(p.key_for('list')))}" if p.key_for("list") else ""
+        return (f"{title}<div style='font-size:20pt; font-weight:700; color:{ACCENT}'>{escape(g['name'])}</div>"
+                f"<table style='font-size:16pt'>{''.join(rows)}</table>{out}")
     if compact:
         return title
     if s.toggled:

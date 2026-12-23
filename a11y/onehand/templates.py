@@ -1,10 +1,11 @@
 """Plantillas de partida. Cada perfil se puede cambiar entero después."""
 from __future__ import annotations
 
+from .actions import GROUPS, Action
 from .keys import key
 from .profile import Profile
 
-TEMPLATES = {"reduced": "Movilidad reducida (pocas teclas juntas)", "general": "General"}
+TEMPLATES = {"reduced": "Movilidad reducida (pocas teclas juntas)", "general": "General", "mmo": "MMORPG (habilidades en grupos)"}
 MODES = {"keyboard": "Solo teclado", "switch": "Alternar teclado y ratón", "mouse": "Solo ratón"}
 REDUCED_ROLES = ["advance", "turn_left", "turn_right", "interact", "list", "move_back", "look_up", "look_down"]
 ESSENTIAL = 5       # con las primeras ya se puede jugar; las demás se pueden saltar
@@ -38,5 +39,27 @@ def general(game: str = "General", hand: str = "left", mode: str = "keyboard") -
     return Profile(**common, bindings=_bind([*rows, ("Espacio", "layer", "layer")]))
 
 
+def mmo(game: str = "General", hand: str = "left") -> Profile:
+    """Cuatro teclas para dieciséis habilidades: la primera pulsación abre un grupo y la segunda usa una de las suyas."""
+    left = hand == "left"
+    p = Profile(game=game, template="mmo", hand=hand, turn_mode="hold", turn_method="mouse_right", advance="auto",
+                any_key_stops=False, chat_pause=True, pause_key=key("F1" if left else "F12"))
+    p.actions["next_target"] = Action("Siguiente objetivo", [key("Tab")])
+    names = ["Atacar", "Curar", "Defensa", "Otros"]
+    chords = [[c] for c in "1234567890"] + [["Ctrl", c] for c in "123456"]      # las barras habituales
+    for n, chord in enumerate(chords):
+        p.actions[f"skill{n + 1}"] = Action(f"{names[n // 4]} {n % 4 + 1}", [key(c) for c in chord])
+    p.groups = [{"name": name, "items": [f"skill{i * 4 + j}" for j in range(1, 5)]} for i, name in enumerate(names)]
+    p.list_items = ["jump", "inventory", "map", "run", "menu"]
+    move = ["move_forward", "move_left", "move_back", "move_right"]
+    p.bindings = _bind([*[(k, a, "") for k, a in zip("WASD" if left else "IJKL", move)],
+                        *[(k, a, "") for k, a in zip("QERF" if left else "UOYH", GROUPS)],
+                        ("Espacio", "next_target", ""), ("T" if left else "P", "interact", ""),
+                        ("C" if left else "M", "keep_walking", ""), ("G" if left else "N", "list", "")])
+    return p
+
+
 def build(template: str, game: str = "General", hand: str = "left", mode: str = "keyboard") -> Profile:
+    if template == "mmo":
+        return mmo(game, hand)
     return reduced(game) if template == "reduced" else general(game, hand, mode)

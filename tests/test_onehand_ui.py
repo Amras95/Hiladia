@@ -200,6 +200,31 @@ def test_editor_saves_a_valid_profile(app, monkeypatch):
     assert "custom1" not in e.p.actions
 
 
+def test_groups_can_be_edited_and_seen(app, monkeypatch):
+    e = dlg.ProfileEditor(build("mmo", "x"))
+    monkeypatch.setattr(dlg.QInputDialog, "getText", lambda *a, **k: ("Bola de fuego", True))
+    e.game.selectRow(list(e.p.actions).index("skill1"))
+    e._rename()
+    e._rename_group(0, "Daño")
+    c = e.group_items[0][1]
+    c.setCurrentIndex(c.findData("jump"))
+    c.activated.emit(c.currentIndex())
+    e.fields["group_keep_open"].setChecked(True)
+    e._save()
+    assert e.p.groups[0] == {"name": "Daño", "items": ["skill1", "jump", "skill3", "skill4"]} and e.p.group_keep_open
+    html = panel_html(e.p, Snapshot(group=1), compact=True)
+    assert "Daño" in html and "Bola de fuego" in html and "Saltar" in html
+
+
+def test_switching_to_mmo_and_back(section, monkeypatch):
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    for t in ("mmo", "general", "mmo"):
+        section.template_combo.setCurrentIndex(section.template_combo.findData(t))
+        section._change_template()
+        assert section.profile.template == t and section.store.load("juego") == section.profile
+    assert section.profile.groups[3]["items"][3] == "skill16"
+
+
 def test_guide_and_panel_texts(app):
     p = build("general", "x")
     g = dlg.GuideDialog(p)

@@ -1,6 +1,6 @@
 # Capa 3 de Hiladia: juego a una mano
 
-Fecha: 2026-12-23 · Estado: **aprobado, salvo la sección 4.3 (MMORPG)** · Punto de partida: 0.21.0
+Fecha: 2026-12-23 · Estado: **aprobado** · Punto de partida: 0.21.0
 
 Las decisiones marcadas con **(P)** son propuestas mías que Miguel no ha visto antes de este documento.
 
@@ -120,20 +120,25 @@ hacia delante; se puede quitar en los ajustes. El giro mantenido empieza suave y
 
 ### 4.3 MMORPG
 
-> **En revisión.** Miguel quiere agrupar acciones, porque juegos como FFXIV llenan varias barras de comandos. Propuesta
-> pendiente de su visto bueno: grupos («Atacar», «Curar», «Defensa»…). Una pulsación abre el grupo y la siguiente usa una
-> habilidad. La tabla de abajo es la versión anterior y no está hecha.
+Aprobado por Miguel el 23-12-2026: **grupos de habilidades**. La primera pulsación abre un grupo y la segunda usa una de sus
+cuatro habilidades. Son dieciséis con cuatro teclas, y nunca más de una habilidad por pulsación.
 
-| Izquierda | Derecha | Primera capa | Segunda capa |
-|---|---|---|---|
-| `W` `S` / `A` `D` | `I` `K` / `J` `L` | Avanzar y retroceder / girar | Cámara |
-| `1` a `4` | `7` a `0` | Habilidades 1 a 4 | Habilidades 7 a 10 |
-| `Q` | `U` | Siguiente objetivo | Inventario |
-| `E` | `O` | Interactuar | Mapa |
-| `R` | `Y` | Habilidad 5 | Montura |
-| `F` | `H` | Habilidad 6 | Saltar |
-| `G` | `N` | Seguir andando (sí/no) | Lista de acciones |
-| `Espacio` | `Espacio` | Tecla de capa | Volver |
+| Izquierda | Derecha | Qué hace |
+|---|---|---|
+| `W` `A` `S` `D` | `I` `J` `K` `L` | Moverse; izquierda y derecha giran al ir hacia delante |
+| `Q` `E` `R` `F` | `U` `O` `Y` `H` | Abrir «Atacar», «Curar», «Defensa» u «Otros»; con uno abierto, usar su habilidad 1 a 4 |
+| `Espacio` | `Espacio` | Siguiente objetivo |
+| `T` | `P` | Interactuar |
+| `C` | `M` | Seguir andando (sí/no) |
+| `G` | `N` | Lista de acciones; con un grupo abierto, cerrarlo |
+
+- Andar y girar no cierran el grupo. No hay límite de tiempo. Un hueco vacío no hace nada.
+- Opción para dejar el grupo abierto tras usar una habilidad. Apagada de partida.
+- Teclas del juego de partida: `1` a `0` y `Ctrl+1` a `Ctrl+6`. Se graban y se les cambia el nombre en «Teclas del juego».
+- La cámara gira con el botón derecho mantenido, y `Intro` pausa para escribir en el chat.
+- Solo teclado en esta versión.
+- **Guía:** sin Hiladia no hay grupos; las cuatro teclas quedan para el primer grupo y el resto sale como «sin sitio cómodo».
+  En FFXIV se recomienda la guía y su propia opción «Action Change Settings», que junta combos en un botón.
 
 **Combinaciones propias:** nombre («Curar»), combinación grabada (`Ctrl+3`) y sitio, que puede ser una tecla o la lista. Una
 combinación es una tecla con sus modificadores, pulsados a la vez; no admite varias teclas seguidas. Las acciones sin tecla

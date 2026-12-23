@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 
-from .actions import TURNS
+from .actions import GROUPS, TURNS
 from .keys import ALT_KEYS, CTRL_KEYS, ENTER, ESC, NUM_ENTER, WHEEL, WINDOWS_KEYS
 from .profile import Profile
 
@@ -49,6 +49,7 @@ class Snapshot:
     toggled: list[str] = field(default_factory=list)
     list_open: bool = False
     list_index: int = 0
+    group: int = 0                    # grupo abierto (1 a 4); 0 = ninguno
 
 
 @dataclass
@@ -86,6 +87,7 @@ class Engine:
         self._layer_locked = False
         self.list_open = False
         self.list_index = 0
+        self.group = 0
         self._out: list = []
 
     # ------------------------------------------------------------ consulta
@@ -105,7 +107,7 @@ class Engine:
 
     def snapshot(self) -> Snapshot:
         return Snapshot(self.state, self.layer, self._walk_until is not None, list(self._toggled),
-                        self.list_open, self.list_index)
+                        self.list_open, self.list_index, self.group)
 
     # ------------------------------------------------------------- entrada
     def on_key(self, k: str, down: bool, now: float) -> tuple[bool, list]:
@@ -275,9 +277,26 @@ class Engine:
                 self._layer_locked = True        # la cámara deja puesta la segunda capa
             elif action and not self._layer_locked:
                 self.layer = 0
+        if action in GROUPS:
+            action = self._group_key(GROUPS.index(action))
+            if not action:
+                return
+        elif self.group and action == "list":            # la salida si se abre el grupo que no era
+            self.group = 0
+            return
         if self.p.steer_walking and action in _STEER and self._going_forward():
             action = _STEER[action]
         self._start(action, k, now)
+
+    def _group_key(self, i: int) -> str:
+        """Sin grupo abierto, abre el suyo. Con uno abierto, devuelve la habilidad de ese hueco («» = vacío)."""
+        if not self.group:
+            self.group = i + 1
+            return ""
+        action = self.p.groups[self.group - 1]["items"][i]
+        if action and not self.p.group_keep_open:
+            self.group = 0
+        return action
 
     def _going_forward(self) -> bool:
         chord = self.p.actions["move_forward"].chord
@@ -305,6 +324,8 @@ class Engine:
                     self._by_key[k] = a.chord
 
     def _tap(self, action: str, now: float) -> None:
+        if action in GROUPS and self.p.groups:
+            action = self._group_key(GROUPS.index(action))
         if action == "advance":
             self._stop_walk() if self._walk_until is not None else self._walk(now)
         elif action in TURNS:
@@ -457,7 +478,7 @@ class Engine:
         self._turn_right_held = False
         self._remain = [0.0, 0.0]
         self._walk_until, self._walk_key = None, ""
-        self.layer, self._layer_locked, self.list_open = 0, False, False
+        self.layer, self._layer_locked, self.list_open, self.group = 0, False, False, 0
 
     def _stop(self) -> None:
         self._release_all()

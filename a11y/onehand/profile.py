@@ -7,12 +7,12 @@ import re
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
-from .actions import SPECIAL, TURNS, Action, defaults, order_chord, valid_chord
+from .actions import GROUPS, SPECIAL, TURNS, Action, defaults, order_chord, valid_chord
 from .keys import ESC, WINDOWS_KEYS, is_valid, key
 
 log = logging.getLogger(__name__)
 VERSION = 1
-CHOICES = {"template": ("reduced", "general"), "hand": ("left", "right"), "mode": ("keyboard", "switch", "mouse"),
+CHOICES = {"template": ("reduced", "general", "mmo"), "hand": ("left", "right"), "mode": ("keyboard", "switch", "mouse"),
            "route": ("guide", "remap"), "advance": ("step", "auto"), "turn_mode": ("step", "hold"),
            "turn_method": ("mouse", "mouse_right", "keys"), "layer_mode": ("oneshot", "hold")}
 RANGES = {"step_ms": (100, 3000), "turn_px": (10, 3000), "turn_ms": (50, 1000), "turn_speed": (50, 5000),
@@ -31,6 +31,7 @@ class Profile:
     bindings: dict[str, list[str]] = field(default_factory=dict)   # tecla -> [acción, acción de la 2.ª capa] ("" = nada)
     actions: dict[str, Action] = field(default_factory=defaults)
     list_items: list[str] = field(default_factory=list)
+    groups: list[dict] = field(default_factory=list)   # [] o cuatro {"name", "items"}, con cuatro acciones cada uno
     advance: str = "step"             # step (tramo corto) | auto (andar seguido)
     step_ms: int = 600
     turn_mode: str = "step"           # step (un paso por pulsación) | hold (gira mientras se mantiene)
@@ -44,6 +45,7 @@ class Profile:
     turn_without_stop: bool = False
     layer_mode: str = "oneshot"       # oneshot (pulsar y soltar) | hold (mantener)
     list_keep_open: bool = False
+    group_keep_open: bool = False     # el grupo sigue abierto tras usar una habilidad
     repeat_ms: int = 0
     min_press_ms: int = 0
     ignore_neighbors: bool = False
@@ -65,11 +67,13 @@ class Profile:
     def action_name(self, action: str) -> str:
         if action in SPECIAL:
             return SPECIAL[action]
+        if action in GROUPS and self.groups:
+            return self.groups[GROUPS.index(action)]["name"]
         a = self.actions.get(action)
         return a.name if a else ""
 
     def known(self, action: str) -> bool:
-        return action in SPECIAL or action in self.actions
+        return action in SPECIAL or action in self.actions or (action in GROUPS and bool(self.groups))
 
     def key_for(self, action: str, layer: int = 0) -> str:
         return next((k for k, acts in self.bindings.items() if acts[layer] == action), "")
@@ -116,6 +120,14 @@ class Profile:
             self.pause_key = key("F1")
         for a in self.actions.values():
             a.chord = order_chord(a.chord) if a.chord and valid_chord(a.chord) else []
+        groups = [g for g in self.groups if isinstance(g, dict)] if isinstance(self.groups, list) else []
+        self.groups = []
+        for i in range(len(GROUPS) if groups else 0):        # siempre cuatro, aunque falte alguno en el archivo
+            g = groups[i] if i < len(groups) else {}
+            items = g.get("items") if isinstance(g.get("items"), list) else []
+            self.groups.append({"name": str(g.get("name") or "").strip()[:40] or f"Grupo {i + 1}",
+                                "items": [a if isinstance(a, str) and a in self.actions else ""
+                                          for a in (items + [""] * 4)[:4]]})
         clean: dict[str, list[str]] = {}
         for k, acts in (self.bindings.items() if isinstance(self.bindings, dict) else ()):
             if self.assignable(k) and isinstance(acts, list):

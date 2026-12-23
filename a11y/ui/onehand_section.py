@@ -194,9 +194,9 @@ class OneHandSection(QFrame):
             self.speed_value.setText(str(self.speed.value()))
             reduced = p.template == "reduced"
             self.single_check.setVisible(reduced or "step" in (p.advance, p.turn_mode))   # en los demás casos no cambia nada
-            for c in (self.hand_combo, self.mode_combo):     # con cinco teclas elegidas a mano no hacen falta
-                c.setVisible(not reduced)
-                self._labels[c].setVisible(not reduced)
+            for c, on_ in ((self.hand_combo, not reduced), (self.mode_combo, p.template == "general")):
+                c.setVisible(on_)
+                self._labels[c].setVisible(on_)
             self.wizard_btn.setVisible(reduced)
         guide = p is None or p.route == "guide"
         self.start_btn.setEnabled(p is not None)
@@ -230,6 +230,8 @@ class OneHandSection(QFrame):
     def _change_template(self, reset: bool = False) -> None:
         old = self.profile
         template, hand, mode = (c.currentData() for c in (self.template_combo, self.hand_combo, self.mode_combo))
+        if template != "general":
+            mode = "keyboard"
         if not reset and (template, hand, mode) == (old.template, old.hand, old.mode):
             return
         if self.store.path(old.game).exists() and QMessageBox.question(
@@ -238,7 +240,7 @@ class OneHandSection(QFrame):
             self._sync()
             return
         new = build(template, old.game, hand, mode)
-        new.actions = old.actions
+        new.actions = new.actions | old.actions              # las habilidades de MMORPG solo están en su plantilla
         new.route, new.single_player, new.risk_accepted = old.route, old.single_player, old.risk_accepted
         self._keep(new)
         if new.mode == "mouse":

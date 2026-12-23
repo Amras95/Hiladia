@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .actions import SPECIAL
+from .actions import GROUPS, SPECIAL
 from .keys import label
 from .profile import Profile
 
@@ -21,6 +21,7 @@ HINTS = [
     "Correr o avanzar automáticamente.",
     "Saltar o escalar automáticamente.",
     "Quitar las secuencias de pulsaciones rápidas, o que baste con una.",
+    "En un MMORPG, juntar los pasos de un combo en un solo botón. En Final Fantasy XIV: «Actions & Traits» → «Action Change Settings».",
     "Bajar la dificultad del combate por separado, si el juego lo permite.",
 ]
 
@@ -45,9 +46,13 @@ def guide_rows(p: Profile, namer=label) -> list[GuideRow]:
         rows.append(GuideRow(action, text, namer(k) if k else "", action in p.guide_done))
 
     for k, acts in p.bindings.items():
-        add(acts[0], k)
+        # sin Hiladia no hay grupos: esas teclas se quedan con las habilidades del primero
+        add(p.groups[0]["items"][GROUPS.index(acts[0])] if acts[0] in GROUPS and p.groups else acts[0], k)
     for acts in p.bindings.values():
         add(acts[1], "")
+    for g in p.groups:
+        for action in g["items"]:
+            add(action, "")
     for action in p.list_items:
         add(action, "")
     return [r for r in rows if r.action in SPECIAL or r.action in p.actions]

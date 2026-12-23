@@ -94,6 +94,33 @@ def test_guide_lists_direct_keys_and_what_does_not_fit():
     assert "layer" not in rows and "list" not in rows
 
 
+@pytest.mark.parametrize("hand", ["left", "right"])
+def test_mmo_template_is_complete(hand, tmp_path):
+    p = build("mmo", "x", hand)
+    assert len(p.bindings) == 12 and all(p.known(a[0]) and p.assignable(k) for k, a in p.bindings.items())
+    skills = [a for g in p.groups for a in g["items"]]
+    chords = [tuple(p.actions[a].chord) for a in skills]
+    assert len(set(chords)) == 16 and all(valid_chord(list(c)) for c in chords)
+    st = ProfileStore(tmp_path)
+    st.save(p)
+    assert st.load("x") == p
+
+
+def test_damaged_groups_are_completed():
+    p = build("mmo", "x")
+    p.groups = [{"name": "", "items": ["skill1", "group2", 7]}, "roto"]
+    p.validate()
+    assert len(p.groups) == 4 and p.groups[0] == {"name": "Grupo 1", "items": ["skill1", "", "", ""]}
+    p.groups = []
+    p.validate()
+    assert not p.key_for("group1")                    # sin grupos, sus teclas no hacen nada
+
+
+def test_mmo_guide_gives_the_first_group_direct_keys():
+    rows = {r.action: r for r in guide_rows(build("mmo", "x"))}
+    assert [rows[f"skill{n}"].key for n in range(1, 6)] == ["Q", "E", "R", "F", ""] and "group1" not in rows
+
+
 def test_anticheat_names():
     assert anticheat.match_names(["EasyAntiCheat_EOS.exe", "BEService.exe", "vgc.exe"]) == [
         "BattlEye", "Easy Anti-Cheat", "Vanguard"]

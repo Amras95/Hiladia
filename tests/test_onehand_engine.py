@@ -377,6 +377,67 @@ def test_game_turn_keys_only_have_fixed_length_in_single_player():
         assert s.game == set()
 
 
+# ------------------------------------------------------------------ grupos
+def mmo(**kw):
+    p = build("mmo", "x")
+    for k, v in kw.items():
+        setattr(p, k, v)
+    return Sim(p)
+
+
+@pytest.mark.parametrize("group", range(4))
+@pytest.mark.parametrize("slot", range(4))
+def test_two_presses_reach_sixteen_abilities_one_at_a_time(group, slot):
+    s = mmo()
+    s.tap(key("QERF"[group]))
+    assert s.log == [] and s.e.snapshot().group == group + 1       # abrir un grupo no envía nada
+    s.tap(key("QERF"[slot]))
+    chord = s.e.p.actions[f"skill{group * 4 + slot + 1}"].chord
+    assert s.log == [KeyOut(k, True) for k in chord] + [KeyOut(k, False) for k in reversed(chord)]
+    assert s.e.snapshot().group == 0
+
+
+def test_moving_with_a_group_open():
+    s = mmo()
+    s.down(W)
+    s.tap(key("E"))
+    s.tap(key("D"), secs=0.5)
+    assert s.e.group == 2 and s.cam[0] > 200 and s.game == {W}     # ni andar ni girar lo cierran
+    s.tap(key("Q"))
+    assert s.game == {W} and KeyOut(key("5"), True) in s.log
+
+
+def test_leaving_a_group_and_empty_slots():
+    s = mmo()
+    s.tap(key("Q"))
+    s.tap(key("G"))
+    assert s.e.group == 0 and not s.e.list_open and s.log == []
+    s.e.p.groups[0]["items"][1] = ""
+    s.tap(key("Q"))
+    s.tap(key("E"))
+    assert s.log == [] and s.e.group == 1                           # hueco vacío: se puede elegir otra
+    s._apply(s.e.set_focus(False))
+    assert s.e.group == 0
+
+
+def test_group_can_stay_open():
+    s = mmo(group_keep_open=True)
+    s.tap(key("Q"))
+    s.tap(key("Q"))
+    s.tap(key("E"))
+    assert s.log.count(KeyOut(key("1"), True)) == 1 and KeyOut(key("2"), True) in s.log and s.e.group == 1
+    s.tap(key("G"))
+    assert s.e.group == 0
+
+
+def test_other_layers_can_use_groups():
+    s = mmo()
+    s._apply(s.e.perform("group3", s.t))
+    s._apply(s.e.perform("group1", s.t))
+    s.run(0.2)
+    assert s.log == [KeyOut(key("9"), True), KeyOut(key("9"), False)]
+
+
 # -------------------------------------------------------------- solo ratón
 def test_mouse_only_list():
     s = general(mode="mouse")

@@ -11,7 +11,7 @@ asegura que esté permitido: en juegos en línea, mira antes sus normas.
 |---|---|---|
 | 1 · Traducción en pantalla | OCR del juego y traducción en un panel que deja pasar los clics | **Hecha** |
 | 2 · Avisos de ataques | Patrones de enemigos guardados en local y aviso de la zona que hay que esquivar | Pendiente |
-| 3 · Juego a una mano | Lleva los controles a las teclas que mejor te vengan, con guía o reasignando | **Primera versión** (faltan los MMORPG) |
+| 3 · Juego a una mano | Lleva los controles a las teclas que mejor te vengan, con guía o reasignando | **Primera versión** (los grupos de MMORPG, sin probar aún en un juego) |
 | 4 · Control con la mirada | Webcam y seguimiento de la mirada, con controles en pantalla | Pendiente |
 
 > El nombre visible está en `APP_NAME` (`a11y/__init__.py`). `APP_ID` es el nombre de la carpeta de datos: no lo cambies
@@ -83,6 +83,9 @@ Se pueden cambiar en *Aplicación → Ajustes → Atajos*.
    - **General:** para la mano izquierda o la derecha, solo con teclado, alternando con el ratón o solo con el ratón.
      Solo con teclado, `A` y `D` te mueven de lado si estás quieto y giran la cámara mientras vas hacia delante. Con
      `Espacio`, WASD pasa a mover la cámara.
+   - **MMORPG:** dieciséis habilidades con cuatro teclas. `Q`, `E`, `R` y `F` abren los grupos «Atacar», «Curar», «Defensa» y
+     «Otros»; con uno abierto, esas mismas teclas usan sus habilidades, una por pulsación. `G` lo cierra. Los grupos se
+     cambian en **Editar todo… → Grupos**. En juegos que prohíben herramientas externas, como Final Fantasy XIV, usa la guía.
 3. Elige cómo llega al juego:
    - **Guía:** te dice qué tecla poner a cada acción en los ajustes del juego. Hiladia no toca nada.
    - **Reasignar:** Hiladia cambia las teclas mientras juegas. Solo así hay pasos, lista de acciones, segunda capa y teclas

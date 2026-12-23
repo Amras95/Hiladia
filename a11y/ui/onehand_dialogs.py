@@ -6,11 +6,11 @@ import time
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
-                               QHBoxLayout, QHeaderView, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMessageBox,
+                               QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
                                QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from ..onehand import Profile, valid_chord
-from ..onehand.actions import SPECIAL, TURNS, order_chord
+from ..onehand.actions import GROUPS, SPECIAL, TURNS, order_chord
 from ..onehand.guide import HINTS, guide_rows
 from ..onehand.keys import MODIFIERS, adjacent, from_scan, is_valid
 from ..onehand.templates import ESSENTIAL, REDUCED_ROLES
@@ -175,6 +175,8 @@ class ProfileEditor(QDialog):
         v = QVBoxLayout(self)
         tabs = QTabWidget()
         tabs.addTab(self._keys_tab(), "Mis teclas")
+        if self.p.groups:
+            tabs.addTab(self._groups_tab(), "Grupos")
         tabs.addTab(self._game_tab(), "Teclas del juego")
         tabs.addTab(self._list_tab(), "Lista de acciones")
         tabs.addTab(self._tuning_tab(), "Movimiento y tolerancia")
@@ -220,11 +222,44 @@ class ProfileEditor(QDialog):
                           self.keys, [("Añadir tecla…", self._add_key), ("Cambiar tecla…", self._change_key),
                                       ("Quitar tecla", self._remove_key)])
 
+    def _groups_tab(self) -> QWidget:
+        w = QWidget()
+        g = QGridLayout(w)
+        self.group_names: list[QLineEdit] = []
+        self.group_items: list[list[QComboBox]] = []
+        for i, group in enumerate(self.p.groups):
+            name = QLineEdit(group["name"])
+            name.setMaxLength(40)
+            name.setAccessibleName(f"Nombre del grupo {i + 1}")
+            name.textEdited.connect(lambda text, i=i: self._rename_group(i, text))
+            name.editingFinished.connect(self._refresh)
+            g.addWidget(name, 0, i + 1)
+            self.group_names.append(name)
+            row = []
+            for j in range(4):
+                c = QComboBox()
+                c.setMinimumContentsLength(10)
+                c.setAccessibleName(f"Grupo {i + 1}, habilidad {j + 1}")
+                c.activated.connect(lambda _n, i=i, j=j, c=c: self.p.groups[i]["items"].__setitem__(j, c.currentData()))
+                g.addWidget(c, j + 1, i + 1)
+                row.append(c)
+            self.group_items.append(row)
+        self.group_keys = [QLabel() for _ in range(4)]
+        g.addWidget(QLabel("Segunda tecla"), 0, 0)
+        for j, lbl in enumerate(self.group_keys):
+            g.addWidget(lbl, j + 1, 0)
+        g.setRowStretch(5, 1)
+        return self._page("La primera pulsación abre un grupo y la segunda usa una habilidad: una cada vez. Pon en cada grupo lo que "
+                          "más uses. El nombre y la tecla de cada habilidad se cambian en «Teclas del juego».", w)
+
+    def _rename_group(self, i: int, text: str) -> None:
+        self.p.groups[i]["name"] = text.strip() or f"Grupo {i + 1}"
+
     def _game_tab(self) -> QWidget:
         self.game = self._table(["Acción", "Tecla que usa el juego", "Pulsar una vez la deja puesta"])
         self.game.cellDoubleClicked.connect(lambda *_: self._record())
         return self._page("Comprueba que coincide con los controles del juego. Doble clic en una acción para grabar su tecla.",
-                          self.game, [("Grabar tecla…", self._record), ("Añadir combinación propia…", self._add_custom),
+                          self.game, [("Grabar tecla…", self._record), ("Cambiar nombre…", self._rename), ("Añadir combinación propia…", self._add_custom),
                                       ("Quitar combinación propia", self._remove_custom)])
 
     def _list_tab(self) -> QWidget:
@@ -278,6 +313,8 @@ class ProfileEditor(QDialog):
         check("ignore_neighbors", "Que las teclas sin usar no hagan nada")
         combo("layer_mode", "Tecla de capa:", [("oneshot", "Pulsar y soltar"), ("hold", "Mantener")])
         check("list_keep_open", "Dejar la lista abierta después de usar una acción")
+        if self.p.groups:
+            check("group_keep_open", "Dejar el grupo abierto después de usar una habilidad")
         check("chat_pause", "Pausar al pulsar Intro, para escribir en el chat")
         self.pause_btn = QPushButton()
         self.pause_btn.clicked.connect(lambda: self._reserved("pause_key", "pausar"))
@@ -291,7 +328,7 @@ class ProfileEditor(QDialog):
     def _action_combo(self, k: str, layer: int) -> QComboBox:
         c = QComboBox()
         c.addItem("—", "")
-        for a in [a for a in SPECIAL if a != "close"] + list(self.p.actions):
+        for a in [a for a in [*SPECIAL, *GROUPS] if a != "close" and self.p.known(a)] + list(self.p.actions):
             c.addItem(self.p.action_name(a), a)
         c.setCurrentIndex(max(0, c.findData(self.p.bindings[k][layer])))
         c.setAccessibleName(f"{'Segunda capa' if layer else 'Qué hace'}: {key_label(k)}")
@@ -320,6 +357,15 @@ class ProfileEditor(QDialog):
             c.setChecked(a.toggle)
             c.toggled.connect(lambda on, a=a: setattr(a, "toggle", on))
             self.game.setCellWidget(r, 2, c)
+        for i, row in enumerate(self.group_items if self.p.groups else []):
+            for j, c in enumerate(row):
+                c.clear()
+                c.addItem("—", "")
+                for aid, a in self.p.actions.items():
+                    c.addItem(a.name, aid)
+                c.setCurrentIndex(max(0, c.findData(self.p.groups[i]["items"][j])))
+                k = self.p.key_for(GROUPS[j])
+                self.group_keys[j].setText(f"[{key_label(k)}]" if k else "(sin tecla)")
         chosen = self._chosen_items() if self.items.count() else self.p.list_items
         self.items.clear()
         for a in [*chosen, *[a for a in [*self.p.actions, *TURNS] if a not in chosen]]:
@@ -386,6 +432,15 @@ class ProfileEditor(QDialog):
             self.p.actions[aid].chord = got
             self._refresh()
 
+    def _rename(self) -> None:
+        aid = self._selected(self.game)
+        if not aid:
+            return
+        name, ok = QInputDialog.getText(self, "Cambiar nombre", "¿Cómo se llama en el juego?", text=self.p.actions[aid].name)
+        if ok and name.strip():
+            self.p.actions[aid].name = name.strip()[:60]
+            self._refresh()
+
     def _add_custom(self) -> None:
         name, ok = QInputDialog.getText(self, "Combinación propia", "¿Cómo se llama? (por ejemplo, Curar)")
         if not ok or not name.strip():
@@ -403,6 +458,8 @@ class ProfileEditor(QDialog):
             del self.p.actions[aid]
             for acts in self.p.bindings.values():
                 acts[:] = ["" if a == aid else a for a in acts]
+            for g in self.p.groups:
+                g["items"] = ["" if a == aid else a for a in g["items"]]
             self._refresh()
 
     def _reserved(self, field: str, what: str) -> None:
