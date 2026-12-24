@@ -61,6 +61,7 @@ class Profile:
     chat_pause: bool = False
     absent: list[str] = field(default_factory=list)   # acciones que este juego no tiene
     known_keys: str = ""              # juego conocido cuyas teclas ya se han puesto (ver games.py)
+    known_rev: int = 1                # hasta qué ampliación de esas teclas tiene
     guide_done: list[str] = field(default_factory=list)
     version: int = VERSION
 
@@ -121,6 +122,8 @@ class Profile:
             setattr(self, name, max(lo, min(hi, int(v))) if ok else base[name].default)
         if 0 < self.scan_ms < 500:
             self.scan_ms = 500
+        if not isinstance(self.known_rev, int):
+            self.known_rev = 1
         if not isinstance(self.known_keys, str):
             self.known_keys = ""
         for name, f in base.items():

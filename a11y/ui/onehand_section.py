@@ -415,7 +415,7 @@ class OneHandSection(QFrame):
                  self.profile.template, self.profile.hand, self.profile.mode, self.profile.turn_method)
         self.process = RemapProcess(self.profile, pid)
         self._menu, self._fades = False, 0
-        if self.profile.auto_menu and self.profile.directions and games.has_menus(self.profile):
+        if self.profile.auto_menu and games.has_menus(self.profile):
             self.watcher = MenuWatcher(CaptureSource("window", w.title, hwnd=w.hwnd, process=w.process),
                                        in_front=lambda: input_remap.foreground_pid() == pid)
         self.panel = OneHandPanel(self.profile, self.cfg.onehand.panel_pos, not self.cfg.onehand.show_panel,

@@ -72,6 +72,8 @@ class Engine:
         self._held: Counter[str] = Counter()     # teclas enviadas y aún pulsadas (cuántas acciones las piden)
         self._by_key: dict[str, list[str]] = {}  # tecla física -> combinación que mantiene
         self._toggled: list[str] = []
+        self._running = False                    # la tecla de correr está enviada (en «Sin esfuerzo», solo mientras se anda)
+        self._screen_menu = False                # se ve un menú en la pantalla del juego
         self._pending: dict[str, float] = {}     # pulsaciones que aún pueden ser un roce
         self._last_up: dict[str, float] = {}
         self._accepted: set[str] = set()
@@ -171,7 +173,10 @@ class Engine:
     def set_menu(self, on: bool) -> list:
         """El juego ha abierto o cerrado un menú: se deja de andar y cambia lo que hará el siguiente toque."""
         self._out = []
-        if on != self.menu:
+        self._screen_menu = on
+        if not on:
+            self._end_toggles()
+        if on != self.menu and self.p.directions:        # quien mantiene las teclas no usa el modo menú
             self.menu = on
             self._stop_walk()
             self._stop_direction()
@@ -182,6 +187,7 @@ class Engine:
         self._out = []
         self._stop_walk()
         self._stop_direction()
+        self._end_toggles()
         return self._take()
 
     # ----------------------------------------------------- pulsar y soltar
@@ -362,7 +368,7 @@ class Engine:
             self._stop_direction()
             return True
         if action not in MOVES or not (self.p.directions or self.menu):
-            if action not in TURNS:
+            if action not in TURNS and not self._runs_walking(action):
                 self._stop_direction()
             if action in MOVES:
                 self._stop_walk()
@@ -381,6 +387,7 @@ class Engine:
         if self._direction:
             self._up(self.p.actions[self._direction].chord)
             self._direction = ""
+            self._let_go_running()
 
     def _press_once(self, chord: list[str], now: float) -> None:
         self._down(chord)
@@ -409,12 +416,37 @@ class Engine:
         chord = self.p.actions[action].chord
         if not chord:
             return
-        if action in self._toggled:
+        if self._runs_walking(action):           # la tecla la pone `_sync_running`, según se ande o no
+            self._toggled.remove(action) if action in self._toggled else self._toggled.append(action)
+        elif action in self._toggled:
             self._toggled.remove(action)
             self._up(chord)
         else:
             self._toggled.append(action)
             self._down(chord)
+
+    def _runs_walking(self, action: str) -> bool:
+        """Correr solo mantiene su tecla mientras se anda: quieto o en un menú puede ser también la de cancelar."""
+        return action == "run" and self.p.template == "effortless" and self.p.actions["run"].toggle
+
+    def _let_go_running(self) -> None:
+        if self._running:
+            self._running = False
+            self._up(self.p.actions["run"].chord)
+
+    def _sync_running(self) -> None:
+        moves = [self.p.actions[m].chord for m in MOVES]
+        walking = self._direction or self._walk_until is not None or any(c in moves for c in self._by_key.values() if c)
+        if not ("run" in self._toggled and walking and not self.menu and not self._screen_menu):
+            self._let_go_running()
+        elif not self._running and self._runs_walking("run"):
+            self._running = True
+            self._down(self.p.actions["run"].chord)
+
+    def _end_toggles(self) -> None:
+        """Lo que se quedó puesto en un combate (huir) termina con él. Correr se recuerda."""
+        for action in [a for a in self._toggled if not self._runs_walking(a)]:
+            self._toggle(action)
 
     # ---------------------------------------------------------------- lista
     def _move_list(self, step: int) -> None:
@@ -463,6 +495,7 @@ class Engine:
         if self._walk_until is not None:
             self._walk_until, self._walk_key = None, ""
             self._up(self.p.actions["move_forward"].chord)
+            self._let_go_running()
 
     def _game_turn_chord(self, action: str) -> list[str]:
         a = self.p.actions.get(f"game_{action}")
@@ -544,6 +577,7 @@ class Engine:
         self._held.clear()
         self._by_key.clear()
         self._toggled.clear()
+        self._running = False
         self._pending.clear()
         self._releases.clear()
         self._turns.clear()
@@ -559,5 +593,6 @@ class Engine:
         self.state = STOPPED
 
     def _take(self) -> list:
+        self._sync_running()
         out, self._out = self._out, []
         return out

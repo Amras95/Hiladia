@@ -139,7 +139,7 @@ def test_known_game_keys_are_put_once_and_respect_changes():
     p.actions["interact"].chord = [key("E")]         # a partir de aquí manda quien juega, aunque vuelva a la de siempre
     assert not games.apply(p, g) and p.actions["interact"].chord == [key("E")]
     for known in games.KNOWN:
-        assert all(valid_chord([key(k)]) for _n, k, _t in known.actions.values())
+        assert all(valid_chord([key(x) for x in k.split("+")]) for _n, k, _t in known.actions.values())
         assert all(a in known.actions or a in p.actions for a in known.extra_list)
 
 

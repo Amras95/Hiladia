@@ -511,7 +511,7 @@ def test_ff7_comes_ready(section, monkeypatch):
     assert chords == {a: [key(k)] for a, k in (("move_forward", "W"), ("interact", "Espacio"), ("cancel", "C"),
                                                ("menu", "X"), ("no_encounters", "F2"))}
     assert p.fixed_camera and p.key_for("move_left") == key("A") and p.pause_key == key("F12")
-    assert "no_encounters" in p.list_items and not {"crouch", "run", "jump", "look_up"} & set(p.list_items)
+    assert "no_encounters" in p.list_items and not {"crouch", "jump", "look_up"} & set(p.list_items)
 
 
 def test_a_profile_made_before_knowing_the_game_is_laid_out_again(section):
@@ -571,9 +571,6 @@ def test_the_menu_mode_follows_the_game(section, monkeypatch):
 
 
 def test_nothing_is_watched_when_it_is_not_needed(section, monkeypatch):
-    activate_ff7(section, monkeypatch, hold="yes")
-    assert FakeWatcher.made == []
-    section.stop()
     activate_ff7(section, monkeypatch, auto=False)
     assert FakeWatcher.made == []
     section.stop()

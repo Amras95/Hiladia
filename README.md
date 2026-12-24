@@ -95,7 +95,8 @@ Se pueden cambiar en *Aplicación → Ajustes → Atajos*.
      una a ocho, y vale para todos los juegos. Un toque anda y otro para; cada giro se detiene solo, y lo que no cabe en tus
      teclas va a una lista. Con una o dos teclas, la lista avanza sola y un toque elige. En **Teclas del juego…** se ponen
      las del juego pulsándolas una a una. El **modo menú** hace que cada toque mueva el cursor una sola vez; en Final Fantasy VII (Steam Edition) se pone y se quita solo,
-     porque Hiladia reconoce en la imagen los combates, menús y diálogos, y además se deja de andar al cambiar de pantalla. Si eliges teclas con
+     porque Hiladia reconoce en la imagen los combates, menús y diálogos, y además se deja de andar al cambiar de pantalla. **Correr**
+     se pone y se quita con un toque, y solo mantiene su tecla mientras se anda. Si eliges teclas con
      forma de flechas (`W` `A` `S` `D`, `I` `J` `K` `L`…), andar va en ellas. Si puedes mantener teclas, se anda como siempre.
    - **Movilidad reducida:** pocas teclas juntas. `W` y `S` andan, `A` y `D` giran la cámara, `R` y `F` miran arriba y abajo,
      `E` usa y `Q` abre una lista con todo lo demás. Con la mano derecha: `I` `K`, `J` `L`, `Y` `H`, `O` y `U`. Un toque hace un paso; mantener la tecla sigue hasta soltarla. Con

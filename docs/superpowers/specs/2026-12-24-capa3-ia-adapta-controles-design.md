@@ -250,3 +250,11 @@ Cada paso es una versión que se puede probar.
 - Solo se usa si se anda a toques y el juego está marcado con `blue_menus` en `games.py`. Por ahora, solo FF7 (Steam Edition).
 - Comprobado en el juego: menú principal, diálogos, poner nombre, un combate que empieza andando, magia y victoria.
 - Con cuántas teclas empieza a ser cómodo jugar. Los números de la sección 5 son de partida, sin probar.
+
+## Correr y huir a toques (0.29.0, pedido por Miguel)
+
+- Un toque pone «Correr» y otro lo quita. Su tecla solo se mantiene mientras se anda: en FF7 es también la de cancelar, y
+  mantenida quieto o en un menú cerraría cosas. Se recuerda al parar, en los menús y al cambiar de pantalla.
+- «Huir del combate» deja puestas las dos teclas que pide FF7 y las suelta cuando acaba el combate.
+- Un perfil de FF7 ya hecho recibe las dos acciones en su lista, sin cambiar sus teclas (`added` y `rev` en `games.py`).
+- Comprobado con el proceso real en una ventana de pruebas. Falta verlo dentro del juego.

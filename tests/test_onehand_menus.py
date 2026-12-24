@@ -162,3 +162,113 @@ def test_changing_screen_stops_walking_once(monkeypatch):
     assert s.game == set() and not s.e.snapshot().menu
     s.tap(UP)
     assert s.game                                                             # el siguiente toque vuelve a andar
+
+
+# ------------------------------------------------------------ correr y huir a toques
+SHIFT, CTRL, RUN, FLEE = key("Mayús"), key("Ctrl"), key("R"), key("F")
+
+
+def runner(**kw):
+    s = effortless(template="effortless", **kw)
+    s.e.p.actions["run"].chord, s.e.p.actions["run"].toggle = [SHIFT], True
+    s.e.p.bindings[RUN] = ["run", ""]
+    return s
+
+
+def test_running_only_holds_the_key_while_walking():
+    """Quieto no se mantiene: en los menús de muchos juegos es la misma tecla que cancelar."""
+    s = runner()
+    s.tap(RUN)
+    assert s.game == set() and "run" in s.e.snapshot().toggled
+    s.tap(UP)
+    assert SHIFT in s.game and len(s.game) == 2
+    s.tap(UP)
+    assert s.game == set()
+    s.tap(DOWN)
+    assert s.game == {S_, SHIFT}                                              # se acuerda
+    s.tap(RUN)
+    assert s.game == {S_}                                                     # deja de correr, sigue andando
+
+
+def test_starting_to_run_does_not_stop_walking():
+    s = runner()
+    s.tap(DOWN)
+    s.tap(RUN)
+    assert s.game == {S_, SHIFT}
+
+
+def test_running_is_let_go_before_acting_and_in_menus():
+    from a11y.onehand.engine import KeyOut
+    from tests.test_onehand_engine import MAIN
+    s = runner()
+    s.tap(RUN)
+    s.tap(UP)
+    s.log.clear()
+    s.tap(MAIN)
+    ups = [i for i, o in enumerate(s.log) if o == KeyOut(SHIFT, False)]
+    assert ups and ups[0] < next(i for i, o in enumerate(s.log) if o.down)
+    s.tap(UP)
+    s._apply(s.e.set_menu(True))
+    assert s.game == set()
+    s.log.clear()
+    s.tap(DOWN)
+    assert KeyOut(SHIFT, True) not in s.log
+    s._apply(s.e.set_menu(False))
+    s.tap(DOWN)
+    assert s.game == {S_, SHIFT}
+
+
+def test_who_can_hold_also_runs_only_while_walking():
+    s = runner(directions=False, tap_only=False)
+    s.tap(RUN)
+    s.down(DOWN)
+    assert s.game == {S_, SHIFT}
+    s._apply(s.e.set_menu(True))
+    assert s.game == {S_} and not s.e.snapshot().menu                         # sigue manteniendo como siempre
+    s._apply(s.e.set_menu(False))
+    s.up(DOWN)
+    assert s.game == set()
+
+
+def test_pausing_lets_go_of_running():
+    s = runner()
+    s.tap(RUN)
+    s.tap(UP)
+    s._apply(s.e.set_focus(False))
+    assert s.game == set()
+
+
+def test_fleeing_ends_with_the_battle():
+    for end in (lambda e: e.set_menu(False), lambda e: e.halt()):
+        s = runner()
+        s.e.p.actions["flee"] = type(s.e.p.actions["run"])("Huir", [CTRL, key("E")], True)
+        s.e.p.bindings[FLEE] = ["flee", ""]
+        s.tap(RUN)
+        s._apply(s.e.set_menu(True))
+        s.tap(FLEE)
+        s.run(3)
+        assert s.game == {CTRL, key("E")}
+        s._apply(end(s.e))
+        assert s.game == set() and s.e.snapshot().toggled == ["run"]
+
+
+def test_ff7_can_run_and_flee():
+    p = ff7(6)
+    assert p.actions["run"].toggle and p.actions["flee"].toggle and "run" not in p.absent
+    assert p.list_items[:4] == ["cancel", "menu", "run", "flee"]
+
+
+def test_a_profile_from_before_gets_the_new_actions_and_keeps_the_rest():
+    game = games.find("FINAL FANTASY VII Steam Edition")
+    p = ff7(6)
+    del p.actions["flee"]
+    p.actions["run"].chord, p.known_rev = [], 1
+    p.absent.append("run")
+    p.list_items = ["cancel", "menu", "speed"]                                # quitó cosas a mano
+    keys = dict(p.bindings)
+    games.apply(p, game)
+    assert p.list_items == ["cancel", "menu", "run", "flee", "speed"] and p.bindings == keys
+    assert p.actions["run"].chord == [SHIFT] and "run" not in p.absent
+    p.list_items.remove("flee")
+    games.apply(p, game)
+    assert "flee" not in p.list_items                                         # solo se añade una vez
