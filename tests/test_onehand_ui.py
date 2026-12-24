@@ -36,8 +36,8 @@ class FakeProcess:
         self.news, self.stopped = [], False
         FakeProcess.made.append(self)
 
-    def set_turn_speed(self, speed):
-        self.speed = speed
+    def tune(self, name, value):
+        self.tuned = (name, value)
 
     def poll(self):
         n, self.news = self.news, []
@@ -211,7 +211,7 @@ def test_turn_speed_changes_while_playing(section):
     section.profile.risk_accepted = True
     section.start()
     section.speed.setValue(22)
-    assert section.process.speed == 2200 and section.profile.turn_speed == 2200
+    assert section.process.tuned == ("turn_speed", 2200) and section.profile.turn_speed == 2200
     section._choose_game()
     assert section.store.load("juego").turn_speed == 2200
 
@@ -317,3 +317,271 @@ def test_guide_and_panel_texts(app):
     assert "&lt;b&gt;Saltar" in html and "Cerrar la lista" in html
     w = OneHandPanel(p, [99999, 99999])
     assert any(s.geometry().contains(w.pos()) for s in app.screens())
+
+
+# ------------------------------------------------------------- sin esfuerzo
+from a11y.onehand import person as person_data  # noqa: E402
+from a11y.onehand.person import Person  # noqa: E402
+from a11y.ui import onehand_setup as setup  # noqa: E402
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    t = [100.0]
+
+    def now():
+        t[0] += 0.5
+        return t[0]
+    monkeypatch.setattr(setup.time, "monotonic", now)
+    return t
+
+
+def test_person_wizard_from_start_to_end(app, clock):
+    d = setup.PersonWizard()
+    assert not d.next_btn.isEnabled()
+    for name in ("J", "J", "Esc", "K", "Espacio"):
+        press(d, name)
+    press(d, "L", repeat=True)
+    assert d.keys == [key("J"), key("K"), key("Espacio")]
+    d.next_btn.click()
+    d.answers["little"].click()
+    d.answers["no"].click()
+    for _ in range(3):
+        press(d, "J")
+    assert d.result() == d.DialogCode.Accepted
+    assert d.person == Person([key("J"), key("K"), key("Espacio")], "little", "no", 80, 250)
+
+
+def test_person_wizard_can_end_after_one_key_and_skip_the_taps(app, clock):
+    d = setup.PersonWizard()
+    press(d, "J")
+    d.next_btn.click()
+    d.answers["no"].click()
+    d.answers["no"].click()
+    d.next_btn.click()
+    assert d.person == Person([key("J")], "no", "no")
+
+
+def test_person_wizard_ends_by_itself_with_eight_keys(app, clock):
+    d = setup.PersonWizard()
+    for c in "ASDFGHJK":
+        press(d, c)
+    assert d.step == 1
+
+
+@pytest.fixture(autouse=True)
+def no_questions(monkeypatch):
+    monkeypatch.setattr(sec.OneHandSection, "_ask_fixed_camera", lambda self: False)
+    monkeypatch.setattr(sec.GameKeys, "exec", lambda self: self.DialogCode.Rejected)
+
+
+def pick_effortless(s):
+    s.template_combo.setCurrentIndex(s.template_combo.findData("effortless"))
+    s._change_template()
+
+
+def test_effortless_asks_about_the_person_only_once(section, monkeypatch):
+    asked = []
+
+    def ask(self):
+        asked.append(1)
+        self.person = Person([key(c) for c in "JKLIU"], "no", "no")
+        return self.DialogCode.Accepted
+    monkeypatch.setattr(sec.PersonWizard, "exec", ask)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    pick_effortless(section)
+    p = section.profile
+    assert p.template == "effortless" and p.key_for("advance") == key("I") and asked == [1]
+    assert not section.camera_combo.isHidden() and section.hand_combo.isHidden() and not section.keys_btn.isHidden()
+    p.actions["interact"].chord = [key("Intro num.")]
+    section.camera_combo.setCurrentIndex(section.camera_combo.findData(True))
+    section._change_template()
+    p = section.profile
+    assert p.fixed_camera and p.key_for("move_forward") == key("I") and p.actions["interact"].chord == [key("Intro num.")]
+    assert asked == [1]
+    section._choose_game()
+    assert section.profile.fixed_camera and section.camera_combo.currentData() is True
+
+
+def test_cancelling_the_wizard_changes_nothing(section, monkeypatch):
+    monkeypatch.setattr(sec.PersonWizard, "exec", lambda self: self.DialogCode.Rejected)
+    pick_effortless(section)
+    assert section.profile.template == "reduced" and section.template_combo.currentData() == "reduced"
+
+
+def test_person_can_be_forgotten(app, tmp_path):
+    person_data.save(Person([key("J")]), tmp_path)
+    d = setup.PersonWizard(folder=tmp_path)
+    d.forget_btn.click()
+    assert person_data.load(tmp_path) is None and d.forgotten
+    assert setup.PersonWizard(folder=tmp_path).forget_btn.isHidden()
+
+
+def test_game_keys_one_by_one(app):
+    from a11y.onehand import layout
+    p = layout.build(Person([key(c) for c in "JKLIUO"]), build("reduced", "x"), True)
+    d = setup.GameKeys(p)
+    assert d.todo[:3] == ["move_left", "move_back", "move_right"] and "menu_mode" not in d.todo
+    press(d, "4 num.")
+    press(d, "8 num.")
+    d.back_btn.click()
+    press(d, "2 num.")
+    d.skip_btn.click()
+    d.finish_btn.click()
+    assert d.p.actions["move_left"].chord == [key("4 num.")] and d.p.actions["move_back"].chord == [key("2 num.")]
+    assert d.p.actions["move_right"].chord == [key("D")] and p.actions["move_left"].chord == [key("A")]
+
+
+def test_free_camera_asks_for_the_walking_key(app):
+    from a11y.onehand import layout
+    p = layout.build(Person([key(c) for c in "JKLIU"]), build("reduced", "x"), False)
+    todo = setup.GameKeys(p).todo
+    assert "move_forward" in todo and "game_turn_left" not in todo
+    p.turn_method = "keys"
+    assert "game_turn_left" in setup.GameKeys(p).todo
+
+
+def test_panel_says_the_mode_with_words():
+    from a11y.onehand import layout
+    p = layout.build(Person([key(c) for c in "JKLIU"]), build("reduced", "x"), False)
+    html = panel_html(p, Snapshot(menu=True))
+    assert "MODO MENÚ" in html and "Ir a la izquierda" in html and "Girar a la izquierda" not in html
+    assert "MODO MENÚ" in panel_html(p, Snapshot(menu=True), compact=True)
+
+
+def test_editor_keeps_the_effortless_list(app):
+    from a11y.onehand import layout
+    p = layout.build(Person([key("J")]), build("reduced", "x"), False)
+    d = dlg.ProfileEditor(p)
+    d._save()
+    assert d.p.list_items == p.list_items and d.p.scan_ms == p.scan_ms and d.p.tap_only
+
+
+def test_slider_sets_how_much_each_tap_turns(section, monkeypatch):
+    from a11y.onehand import layout
+    who = Person([key(c) for c in "JKLIU"], "no", "no")
+    section._keep(layout.build(who, section.profile, False))
+    assert section.profile.turn_px == 600            # con 200, media vuelta serían más de veinte toques
+    remap(section)
+    assert "cada toque" in section.speed_label.text() and section.speed.value() == 6
+    section.profile.risk_accepted = True
+    section.start()
+    section.speed.setValue(9)
+    assert section.process.tuned == ("turn_px", 900) and section.profile.turn_px == 900
+    section.stop()
+    assert layout.build(who, section.profile, False).turn_px == 900   # lo ajustado se conserva
+
+
+def test_first_time_asks_for_the_camera_and_the_keys(section, monkeypatch):
+    person_data.save(Person([key(c) for c in "WASDEQ"], "yes", "no"), sec.app_data_dir())
+    monkeypatch.setattr(sec.OneHandSection, "_ask_fixed_camera", lambda self: True)
+    shown = []
+    monkeypatch.setattr(sec.GameKeys, "exec", lambda self: shown.append(self.p.game) or self.DialogCode.Accepted)
+    pick_effortless(section)
+    p = section.profile
+    assert p.fixed_camera and p.key_for("move_forward") == key("W") and shown == ["juego"]
+
+
+def test_an_action_the_game_lacks_leaves_its_key_to_another(section, monkeypatch):
+    who = Person([key(c) for c in "WASDEQZX"], "yes", "no")
+    person_data.save(who, sec.app_data_dir())
+    from a11y.onehand import layout
+    section._keep(layout.build(who, section.profile, True))
+
+    def without_cancel(self):
+        self._go(self.todo.index("cancel"))
+        self.absent_btn.click()
+        return self.DialogCode.Accepted
+    monkeypatch.setattr(sec.GameKeys, "exec", without_cancel)
+    section._ask_game_keys()
+    p = section.profile
+    assert p.absent == ["cancel"] and not p.key_for("cancel") and "cancel" not in p.list_items and len(p.bindings) == 8
+    assert "cancel" in setup.GameKeys(p).todo        # se puede recuperar
+
+
+def test_ff7_comes_ready(section, monkeypatch):
+    who = Person([key(c) for c in "WASDQEZX"], "no", "no")
+    person_data.save(who, sec.app_data_dir())
+    monkeypatch.setattr(sec.OneHandSection, "_ask_fixed_camera", lambda self: pytest.fail("ya se sabe"))
+    w = WindowInfo(3, "FINAL FANTASY VII Steam Edition", "FFVII.exe", False)
+    section._use_window(w)
+    pick_effortless(section)
+    p = section.profile
+    chords = {a: p.actions[a].chord for a in ("move_forward", "interact", "cancel", "menu", "no_encounters")}
+    assert chords == {a: [key(k)] for a, k in (("move_forward", "W"), ("interact", "Espacio"), ("cancel", "C"),
+                                               ("menu", "X"), ("no_encounters", "F2"))}
+    assert p.fixed_camera and p.key_for("move_left") == key("A") and p.pause_key == key("F12")
+    assert "no_encounters" in p.list_items and not {"crouch", "run", "jump", "look_up"} & set(p.list_items)
+
+
+def test_a_profile_made_before_knowing_the_game_is_laid_out_again(section):
+    from a11y.onehand import layout
+    who = Person([key(c) for c in "AWSDQEZX"], "yes", "no")
+    person_data.save(who, sec.app_data_dir())
+    old = layout.build(who, build("reduced", "FFVII"), False)
+    old.route = "remap"
+    section.store.save(old)
+    section._use_window(WindowInfo(3, "FINAL FANTASY VII Steam Edition", "FFVII.exe", False))
+    p = section.profile
+    assert p.key_for("move_forward") == key("W") and p.key_for("move_back") == key("S") and p.route == "remap"
+
+
+class FakeWatcher:
+    made = []
+
+    def __init__(self, source, *a, **k):
+        self.source, self.menu, self.fades, self.stopped = source, None, 0, False
+        FakeWatcher.made.append(self)
+
+    def stop(self):
+        self.stopped = True
+
+
+def activate_ff7(section, monkeypatch, hold="no", auto=True):
+    FakeWatcher.made = []
+    monkeypatch.setattr(sec, "MenuWatcher", FakeWatcher)
+    person_data.save(Person([key(c) for c in "WASDQE"], hold, "no"), sec.app_data_dir())
+    section._use_window(WindowInfo(3, "FINAL FANTASY VII Steam Edition", "FFVII.exe", False))
+    pick_effortless(section)
+    section.profile.route, section.profile.risk_accepted, section.profile.auto_menu = "remap", True, auto
+    section.start()
+    return section.process
+
+
+def test_the_menu_mode_follows_the_game(section, monkeypatch):
+    proc = activate_ff7(section, monkeypatch)
+    w = FakeWatcher.made[0]
+    assert w.source.hwnd == 3
+    section._poll()
+    assert not hasattr(proc, "tuned")                         # aún no se sabe
+    w.menu = True
+    section._poll()
+    assert proc.tuned == ("menu", True)
+    proc.tuned = None
+    section._poll()
+    assert proc.tuned is None                                 # solo al cambiar: respeta lo que se elija a mano
+    w.menu = False
+    section._poll()
+    assert proc.tuned == ("menu", False)
+    w.fades = 1
+    section._poll()
+    assert proc.tuned == ("halt", True)
+    section.stop()
+    assert w.stopped
+
+
+def test_nothing_is_watched_when_it_is_not_needed(section, monkeypatch):
+    activate_ff7(section, monkeypatch, hold="yes")
+    assert FakeWatcher.made == []
+    section.stop()
+    activate_ff7(section, monkeypatch, auto=False)
+    assert FakeWatcher.made == []
+    section.stop()
+
+
+def test_the_automatic_menu_can_be_turned_off(section, monkeypatch):
+    activate_ff7(section, monkeypatch)
+    section.stop()
+    d = dlg.ProfileEditor(section.profile, section)
+    assert d.fields["auto_menu"].isChecked()
+    assert "auto_menu" not in dlg.ProfileEditor(build("reduced", "x"), section).fields

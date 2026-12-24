@@ -364,8 +364,12 @@ class _Worker:  # pragma: no cover - requiere Windows
                         return
                     if isinstance(order, tuple) and order[0] == "perform":
                         self._send(self.engine.perform(order[1], now))
-                    elif isinstance(order, tuple) and order[0] == "turn_speed":
-                        self.profile.turn_speed = order[1]
+                    elif isinstance(order, tuple) and order[0] in ("turn_speed", "turn_px"):
+                        setattr(self.profile, *order)
+                    elif isinstance(order, tuple) and order[0] == "menu":
+                        self._send(self.engine.set_menu(order[1]))
+                    elif isinstance(order, tuple) and order[0] == "halt":
+                        self._send(self.engine.halt())
                     beat = now
                 if now - beat > HEARTBEAT_TIMEOUT:
                     self.reason = "no_heartbeat"
@@ -437,10 +441,10 @@ class RemapProcess:
         except (OSError, EOFError):
             pass
 
-    def set_turn_speed(self, speed: int) -> None:
-        """Cambia la velocidad de giro sin tener que desactivar la capa."""
+    def tune(self, name: str, value: int) -> None:
+        """Cambia la velocidad (turn_speed) o el paso (turn_px) de giro, o el modo menú (menu), con la capa activa."""
         try:
-            self.conn.send(("turn_speed", speed))
+            self.conn.send((name, value))
         except (OSError, EOFError):
             pass
 

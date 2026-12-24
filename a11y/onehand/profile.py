@@ -12,11 +12,12 @@ from .keys import ESC, WINDOWS_KEYS, is_valid, key
 
 log = logging.getLogger(__name__)
 VERSION = 1
-CHOICES = {"template": ("reduced", "general", "mmo"), "hand": ("left", "right"), "mode": ("keyboard", "switch", "mouse"),
+CHOICES = {"template": ("reduced", "general", "mmo", "effortless"), "hand": ("left", "right"), "mode": ("keyboard", "switch", "mouse"),
            "route": ("guide", "remap"), "advance": ("step", "auto"), "turn_mode": ("step", "hold"),
            "turn_method": ("mouse", "mouse_right", "keys"), "layer_mode": ("oneshot", "hold")}
 RANGES = {"step_ms": (100, 3000), "turn_px": (10, 3000), "turn_ms": (50, 1000), "turn_speed": (50, 5000),
-          "repeat_ms": (0, 2000), "min_press_ms": (0, 1000), "emergency_ms": (500, 5000)}
+          "repeat_ms": (0, 2000), "min_press_ms": (0, 1000), "emergency_ms": (500, 5000),
+          "scan_ms": (0, 10000)}
 
 
 @dataclass
@@ -46,6 +47,11 @@ class Profile:
     layer_mode: str = "oneshot"       # oneshot (pulsar y soltar) | hold (mantener)
     list_keep_open: bool = False
     group_keep_open: bool = False     # el grupo sigue abierto tras usar una habilidad
+    scan_ms: int = 0                  # la lista avanza sola cada tanto y cualquier tecla usa la marcada (0 = no)
+    directions: bool = False          # un toque anda en una dirección y otro para
+    tap_only: bool = False            # mantener una tecla hace lo mismo que tocarla
+    fixed_camera: bool = False        # el juego no deja girar la cámara (solo cambia el reparto de «Sin esfuerzo»)
+    auto_menu: bool = False           # el modo menú se pone y se quita solo al ver los menús del juego (ver menus.py)
     repeat_ms: int = 0
     min_press_ms: int = 0
     ignore_neighbors: bool = False
@@ -53,6 +59,7 @@ class Profile:
     emergency_key: str = ESC
     emergency_ms: int = 2000
     chat_pause: bool = False
+    absent: list[str] = field(default_factory=list)   # acciones que este juego no tiene
     known_keys: str = ""              # juego conocido cuyas teclas ya se han puesto (ver games.py)
     guide_done: list[str] = field(default_factory=list)
     version: int = VERSION
@@ -112,6 +119,8 @@ class Profile:
             v = getattr(self, name)
             ok = isinstance(v, (int, float)) and not isinstance(v, bool)
             setattr(self, name, max(lo, min(hi, int(v))) if ok else base[name].default)
+        if 0 < self.scan_ms < 500:
+            self.scan_ms = 500
         if not isinstance(self.known_keys, str):
             self.known_keys = ""
         for name, f in base.items():
@@ -138,7 +147,8 @@ class Profile:
                 if any(two):
                     clean[k] = two
         self.bindings = clean
-        self.list_items = [a for a in dict.fromkeys(self.list_items) if a in self.actions or a in TURNS or a == "advance"]
+        self.absent = [a for a in self.absent if a in self.actions] if isinstance(self.absent, list) else []
+        self.list_items = [a for a in dict.fromkeys(self.list_items) if a in self.actions or a in TURNS or a in ("advance", "menu_mode")]
 
 
 def from_dict(data: dict) -> Profile:

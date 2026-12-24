@@ -5,7 +5,8 @@ from .actions import GROUPS, Action
 from .keys import key
 from .profile import Profile
 
-TEMPLATES = {"reduced": "Movilidad reducida (pocas teclas juntas)", "general": "General", "mmo": "MMORPG (habilidades en grupos)"}
+TEMPLATES = {"reduced": "Movilidad reducida (pocas teclas juntas)", "general": "General", "mmo": "MMORPG (habilidades en grupos)",
+             "effortless": "Sin esfuerzo (un toque para cada cosa)"}
 MODES = {"keyboard": "Solo teclado", "switch": "Alternar teclado y ratón", "mouse": "Solo ratón"}
 REDUCED_ROLES = ["advance", "turn_left", "turn_right", "interact", "list", "move_back", "look_up", "look_down"]
 ESSENTIAL = 5       # con las primeras ya se puede jugar; las demás se pueden saltar

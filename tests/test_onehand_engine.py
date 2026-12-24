@@ -566,3 +566,122 @@ def test_other_layers_can_ask_for_actions():
     s._apply(s.e.perform("jump", s.t))
     s.run(0.5)
     assert s.cam == [300, 0] and s.game == set() and len(s.log) == 2
+
+
+# ------------------------------------------------ sin esfuerzo: todo a toques
+UP, DOWN, LEFT_, MENU = (key(c) for c in "IKHM")
+S_, A_ = key("S"), key("A")
+
+
+def effortless(scan=0, **kw):
+    p = build("general", "x")
+    p.bindings = {UP: ["move_forward", ""], DOWN: ["move_back", ""], LEFT_: ["move_left", ""], MAIN: ["interact", ""],
+                  MENU: ["menu_mode", ""], LIST: ["list", ""]}
+    p.directions, p.tap_only, p.scan_ms, p.steer_walking = True, True, scan, False
+    for k, v in kw.items():
+        setattr(p, k, v)
+    return Sim(p)
+
+
+def test_one_tap_walks_in_a_direction_and_another_stops():
+    s = effortless()
+    s.tap(UP)
+    s.run(5)
+    assert s.game == {W} and s.e.snapshot().walking
+    s.tap(UP)
+    assert s.game == set() and not s.e.snapshot().walking
+
+
+def test_changing_direction_never_holds_two():
+    s = effortless()
+    s.tap(UP)
+    s.log.clear()
+    s.tap(LEFT_)
+    assert s.log == [KeyOut(W, False), KeyOut(A_, True)] and s.game == {A_}
+
+
+def test_another_action_stops_before_acting():
+    s = effortless()
+    s.tap(UP)
+    s.log.clear()
+    s.down(MAIN)
+    s.run(5)                                         # se queda apretada: sigue siendo un toque
+    s.up(MAIN)
+    assert s.log == [KeyOut(W, False), KeyOut(E_, True), KeyOut(E_, False)]
+
+
+def test_menu_mode_moves_once_per_tap():
+    s = effortless()
+    s.tap(UP)
+    s.tap(MENU)                                      # entrar en un combate andando
+    assert s.game == set() and s.e.snapshot().menu
+    s.log.clear()
+    s.down(DOWN)
+    s.run(5)
+    s.up(DOWN)
+    assert s.log == [KeyOut(S_, True), KeyOut(S_, False)]
+    s.tap(MENU)
+    s.tap(DOWN)
+    assert s.game == {S_} and not s.e.snapshot().menu
+
+
+def test_menu_mode_uses_the_turning_keys_as_arrows():
+    s = effortless(bindings={UP: ["advance", ""], LEFT_: ["turn_left", ""], MENU: ["menu_mode", ""]}, advance="auto")
+    s.tap(MENU)
+    s.log.clear()
+    s.tap(UP)
+    s.tap(LEFT_)
+    assert s.log == [KeyOut(W, True), KeyOut(W, False), KeyOut(A_, True), KeyOut(A_, False)] and s.cam == [0, 0]
+
+
+def test_going_back_replaces_going_forward():
+    s = effortless(bindings={UP: ["advance", ""], DOWN: ["move_back", ""], LEFT_: ["turn_left", ""]}, advance="auto",
+                   any_key_stops=False, turn_mode="step")
+    s.tap(UP)
+    s.tap(LEFT_)
+    assert s.game == {W} and s.cam[0] < 0            # girar no detiene
+    s.tap(DOWN)
+    assert s.game == {S_}
+    s.tap(LEFT_)
+    assert s.game == {S_}
+    s.tap(UP)
+    assert s.game == {W}
+
+
+@pytest.mark.parametrize("how", ["focus", "pause", "stop"])
+def test_a_direction_never_stays_pressed(how):
+    s = effortless()
+    s.tap(UP)
+    if how == "focus":
+        s._apply(s.e.set_focus(False))
+        assert s.game == set()
+        s._apply(s.e.set_focus(True))
+    elif how == "pause":
+        s.tap(s.e.p.pause_key)
+        assert s.game == set()
+        s.tap(s.e.p.pause_key)
+    else:
+        s._apply(s.e.stop())
+    s.run(1)
+    assert s.game == set() and not s.e.snapshot().walking
+
+
+def test_the_list_moves_by_itself_and_any_key_uses_it():
+    s = effortless(scan=1000, list_items=["jump", "interact"])
+    s.tap(LIST, after=0)
+    assert s.e.busy and s.e.snapshot().list_index == 0
+    s.run(1.1)
+    assert s.e.snapshot().list_index == 1 and s.log == []
+    s.tap(LIST)
+    assert s.log == [KeyOut(E_, True), KeyOut(E_, False)] and not s.e.snapshot().list_open
+    s.run(5)
+    assert len(s.log) == 2 and not s.e.busy
+
+
+def test_moving_from_the_list():
+    s = effortless(scan=1000, list_items=["move_forward"], bindings={LIST: ["list", ""]})
+    s.tap(LIST)
+    s.tap(LIST)
+    assert s.game == {W}
+    s.tap(LIST)                                      # abrir la lista ya detiene
+    assert s.game == set()

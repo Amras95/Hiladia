@@ -18,6 +18,10 @@ class KnownGame:
     actions: dict[str, tuple[str, str, bool]]    # acción -> nombre, tecla del juego, si se queda puesta
     extra_list: tuple[str, ...] = ()
     camera_keys: bool = False                    # el juego gira la cámara con teclas propias
+    fixed_camera: bool = False
+    absent: tuple[str, ...] = ()                 # acciones habituales que este juego no tiene
+    blue_menus: bool = False                     # sus menús, combates y diálogos son cuadros azules (ver menus.py)
+    pause_key: str = ""                          # si el juego usa la de partida para otra cosa
 
 
 KNOWN = (
@@ -40,12 +44,27 @@ KNOWN = (
         "game_look_up": ("Tecla del juego para mirar arriba", "I", False),
         "game_look_down": ("Tecla del juego para mirar abajo", "K", False),
     }, ("reload", "aim", "lock_on", "unique", "slot1", "slot2", "slot3"), camera_keys=True),
+    # Fuente: la pantalla «Comandos asignados» (F9) del propio juego, el 24-12-2026
+    KnownGame("Final Fantasy VII (Steam Edition)", ("final fantasy vii steam edition",), {
+        "interact": ("Confirmar", "Espacio", False), "cancel": ("Cancelar", "C", False), "menu": ("Menú", "X", False),
+        "no_encounters": ("Sin encuentros (sí/no)", "F2", False), "easy": ("Batallas más fáciles (sí/no)", "F1", False),
+        "speed": ("Velocidad x3 (sí/no)", "F3", False), "switch": ("Cambiar", "Z", False),
+        "targets": ("Cambiar punto de vista / blancos", "T", False), "view": ("Cambiar punto de vista", "G", False),
+        "map": ("Cambiar mapa", "M", False), "pause_game": ("Pausa / ir a «Seleccionar» al poner nombres", "P", False),
+    }, ("no_encounters", "easy", "speed", "switch", "targets", "view", "map", "pause_game"), fixed_camera=True,
+        absent=("attack", "aim", "jump", "reload", "run", "crouch", "inventory", "slot1", "slot2", "slot3", "keep_walking"),
+        blue_menus=True, pause_key="F12"),
 )
 
 
 def find(*names: str) -> KnownGame | None:
     text = " | ".join(names).lower()
     return next((g for g in KNOWN if any(m in text for m in g.marks)), None)
+
+
+def has_menus(p: Profile) -> bool:
+    """¿Sabe Hiladia reconocer en pantalla los menús de este juego?"""
+    return any(g.blue_menus for g in KNOWN if g.name == p.known_keys)
 
 
 def apply(p: Profile, game: KnownGame | None) -> bool:
@@ -56,7 +75,13 @@ def apply(p: Profile, game: KnownGame | None) -> bool:
     for aid, (name, k, toggle) in game.actions.items():
         if aid not in p.actions or p.actions[aid] == base.get(aid):
             p.actions[aid] = Action(name, [key(k)], toggle)
-    p.list_items += [a for a in game.extra_list if a not in p.list_items]
+    p.list_items = [a for a in dict.fromkeys([*game.extra_list, *p.list_items] if game.absent else
+                                             [*p.list_items, *game.extra_list]) if a not in game.absent]
+    p.absent += [a for a in game.absent if a not in p.absent]
+    p.fixed_camera = p.fixed_camera or game.fixed_camera
+    if game.pause_key and key(game.pause_key) not in p.bindings:
+        p.pause_key = key(game.pause_key)
+    p.auto_menu = p.auto_menu or game.blue_menus
     if game.camera_keys and p.turn_method == "mouse":
         p.turn_method = "keys"
     p.known_keys = game.name

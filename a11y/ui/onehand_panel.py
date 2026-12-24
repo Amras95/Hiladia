@@ -8,7 +8,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 from ..onehand import Profile
-from ..onehand.actions import GROUPS
+from ..onehand.actions import GROUPS, MENU_KEYS
 from ..onehand.engine import Snapshot
 from ..platform import IS_WINDOWS, win32
 from ..platform.input_remap import key_label
@@ -24,6 +24,8 @@ def panel_html(p: Profile, s: Snapshot, compact: bool = False) -> str:
     title = f"<b style='color:{ACCENT}'>Hiladia · {STATES.get(s.state, s.state)}</b>"
     if s.walking:
         title += " · <b>▶ ANDANDO</b>"
+    if s.menu:
+        title += " · <b>☰ MODO MENÚ</b>"
     if s.list_open:
         rows = []
         for i, a in enumerate([*p.list_items, "close"]):
@@ -42,9 +44,13 @@ def panel_html(p: Profile, s: Snapshot, compact: bool = False) -> str:
         return title
     if s.toggled:
         title += "<br>Puesto: " + escape(", ".join(p.action_name(a) for a in s.toggled))
-    rows = [f"<tr><td><b>[{escape(key_label(k))}]</b>&nbsp;</td><td>{escape(p.action_name(acts[s.layer]))}</td></tr>"
+    def shown(a: str) -> str:
+        return MENU_KEYS.get(a, a) if s.menu else a
+
+    rows = [f"<tr><td><b>[{escape(key_label(k))}]</b>&nbsp;</td><td>{escape(p.action_name(shown(acts[s.layer])))}</td></tr>"
             for k, acts in p.bindings.items() if acts[s.layer]]
-    layer = "<br>Segunda capa" if s.layer else ""
+    layer = "<br>Cada toque mueve un paso. Para andar, quita el modo menú." if s.menu else ""
+    layer += "<br>Segunda capa" if s.layer else ""
     help_ = (f"<br>Pausa: {escape(key_label(p.pause_key))} · Parar todo: mantén {escape(key_label(p.emergency_key))} "
              f"{p.emergency_ms / 1000:g} s")
     return f"{title}{layer}<table>{''.join(rows)}</table><span style='font-size:9pt'>{help_}</span>"

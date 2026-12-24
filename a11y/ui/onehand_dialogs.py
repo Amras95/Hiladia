@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
                                QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
                                QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
-from ..onehand import Profile, valid_chord
+from ..onehand import Profile, games, valid_chord
 from ..onehand.actions import GROUPS, SPECIAL, TURNS, order_chord
 from ..onehand.guide import HINTS, guide_rows
 from ..onehand.keys import MODIFIERS, adjacent, from_scan, is_valid
@@ -312,6 +312,11 @@ class ProfileEditor(QDialog):
         spin("min_press_ms", "Ignorar roces de menos de:", 0, 1000, 10, " ms")
         check("ignore_neighbors", "Que las teclas sin usar no hagan nada")
         combo("layer_mode", "Tecla de capa:", [("oneshot", "Pulsar y soltar"), ("hold", "Mantener")])
+        spin("scan_ms", "La lista avanza sola cada (0 = no):", 0, 10000, 250, " ms")
+        check("tap_only", "Mantener una tecla hace lo mismo que tocarla")
+        check("directions", "Un toque anda en una dirección y otro para")
+        if games.has_menus(self.p):
+            check("auto_menu", "Poner y quitar solo el modo menú al ver los menús del juego")
         check("list_keep_open", "Dejar la lista abierta después de usar una acción")
         if self.p.groups:
             check("group_keep_open", "Dejar el grupo abierto después de usar una habilidad")
@@ -368,7 +373,7 @@ class ProfileEditor(QDialog):
                 self.group_keys[j].setText(f"[{key_label(k)}]" if k else "(sin tecla)")
         chosen = self._chosen_items() if self.items.count() else self.p.list_items
         self.items.clear()
-        for a in [*chosen, *[a for a in [*self.p.actions, *TURNS] if a not in chosen]]:
+        for a in [*chosen, *[a for a in [*self.p.actions, "advance", *TURNS, "menu_mode"] if a not in chosen]]:
             if not self.p.known(a):
                 continue
             it = QListWidgetItem(self.p.action_name(a))
