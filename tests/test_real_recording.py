@@ -77,7 +77,9 @@ def test_a_background_that_never_stops_does_not_hold_the_line_forever():
     det = [("Is that a threat", (56, 426, 300, 40), None)]
     p._track_growth([det[0][0]], det, now)
     assert p._still_typing([det[0][0]], det, now + 0.5)
-    assert not p._still_typing([det[0][0]], det, now + 1.5)
+    assert p._still_typing([det[0][0]], det, now + 1.5) and p._recheck      # antes de rendirse, se lee otra vez
+    p._last_ocr = now + 1.6
+    assert not p._still_typing([det[0][0]], det, now + 1.7)
 
 
 def test_a_known_line_read_in_two_pieces_is_put_back_together():
@@ -145,3 +147,65 @@ def test_a_short_dialogue_line_next_to_small_text_is_not_a_logo():
         p._last_small = None
         time.sleep(0.05)
     assert got.get("Shut up.") == "ES Shut up."
+
+
+def _dialog_frame(text="", arrow=None):
+    from a11y.capture import Frame
+
+    img = scene(text).copy()
+    if arrow is not None:
+        img[470 + arrow:486 + arrow, 860:876] = 235          # la flecha de «sigue», que sube y baja
+    return Frame(img, 0, 0, (0, 0, W, H))
+
+
+def test_the_blinking_arrow_is_not_taken_for_new_letters():
+    p, now, text = _pipeline(), 100.0, "Shut up."
+    p._dialog_seen = [((56, 426, 150, 40), now)]
+    waits = []
+    for i in range(60):                                       # 6 s: la flecha cambia de sitio cada 0,3 s
+        t = now + i * 0.1
+        p._dialog_seen = [((56, 426, 150, 40), t)]
+        p._watch_dialog(_dialog_frame(text, 0 if i // 3 % 2 else 14), t)
+        waits.append(t - p._dlg["t"])
+    assert max(waits[-20:]) > 1.5                             # el texto lleva quieto desde el principio
+
+
+def test_typed_letters_are_still_letters():
+    p, text = _pipeline(), "No one gets away with committing murder"
+    for n in range(1, len(text) + 1, 2):
+        t = 100.0 + n * 0.05
+        p._dialog_seen = [((56, 426, 150, 40), t)]
+        p._watch_dialog(_dialog_frame(text[:n]), t)
+        assert t - p._dlg["t"] < 0.25
+    assert not p._anim.any()
+
+
+def test_when_the_line_goes_away_the_screen_is_read_at_once():
+    p, rect = _pipeline(), (56, 426, 150, 40)
+    p._dialog_seen = [(rect, 100.0)]
+    p._last_items = [item("Shut up.", 100.0)]
+    p._last_items[0].rect = rect
+    p._watch_dialog(_dialog_frame("Shut up."), 100.0)
+    p._mark_read()
+    assert not p._watch_dialog(_dialog_frame("Shut up."), 100.1)
+    assert p._watch_dialog(_dialog_frame("H"), 100.2)        # ya hay otra: no se espera a que acabe
+
+
+def test_an_open_bracket_means_there_is_more_to_come():
+    p, now = _pipeline(), time.monotonic()
+    det = [("(Hm...?", (56, 426, 120, 40), None)]
+    p._track_growth(["(Hm...?"], det, now)
+    assert p._still_typing(["(Hm...?"], det, now + 0.8)
+    whole = [("(Hm...?)", (56, 426, 120, 40), None)]
+    p._track_growth(["(Hm...?)"], whole, now)
+    assert not p._still_typing(["(Hm...?)"], whole, now + 0.8)
+
+
+def test_all_dialogue_lines_get_the_same_letter_size():
+    p, sizes = _pipeline(), []
+    for text, h in (("Is that a threat?", 50), ("Freeze right now.", 63), ("No one gets away.", 58), ("What is it?", 70),
+                    ("Let me be clear.", 54)):
+        st = TextStyle((0, 0, 0), (255, 255, 255), h)
+        p._stable_style([text], [(text, (56, 426, 300, h), st)])
+        sizes.append(st.line_h)
+    assert max(sizes[2:]) - min(sizes[2:]) <= 5

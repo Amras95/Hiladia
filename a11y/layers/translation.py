@@ -234,6 +234,8 @@ GROW_QUIET = 0.9   # s sin crecer para dar por terminada una frase que se estaba
 RECALL_WHOLE = 0.7  # parte de una frase ya conocida que hay que leer para poner su traducción entera
 TYPE_HOLD = 0.35   # s sin crecer para enseñar la traducción de un texto del cuadro de diálogo que no acaba en punto
 TYPE_HOLD_MAX = 1.2   # ... como mucho (con un fondo que se mueve nunca parecería quieto)
+TYPE_HOLD_OPEN = 1.5  # ... y si abrió un paréntesis que aún no ha cerrado ("(Hm...?" sigue seguro)
+BLINK_EVERY = 2.0    # s como mucho entre dos parpadeos de la flecha de «sigue» del cuadro de diálogo
 TYPE_HOLD_END = 0.2   # ... y si acaba en punto ("Hmph." puede seguir: "Hmph. You've got some nerve…")
 INK_READ = 0.12    # s sin letras nuevas en el cuadro de diálogo para leerlo
 INK_DONE = 0.65    # s sin letras nuevas para dar por terminada una frase que acaba en punto (. ! ? …)
@@ -1178,6 +1180,8 @@ class TranslationPipeline:
         self._offline_at = 0.0
         self._last_change_t = 0.0
         self._dialog_seen: list[tuple] = []         # (dónde, cuándo) de las últimas frases de diálogo
+        self._line_sizes: dict[str, tuple] = {}     # frase del cuadro de diálogo -> (x, y, alto de letra leído)
+        self._anim: np.ndarray | None = None        # dónde parpadea algo que no es texto (a mitad de tamaño)
         self._dlg: dict | None = None               # cuadro de diálogo que se está vigilando (texto que pasa solo)
         self._early: dict[str, float] = {}          # frases que parecen terminadas -> cuándo se pidió su traducción
         self._frame_top = 0
@@ -1477,7 +1481,7 @@ class TranslationPipeline:
         y0, y1 = min(b[1] for b, _ in self._dialog_seen) - frame.top, max(b[1] + b[3] for b, _ in self._dialog_seen) - frame.top
         if d is None or d["size"] != (w, h) or y0 < d["band"][0] or y1 > d["band"][1]:
             line = max(20, min(b[3] for b, _ in self._dialog_seen))
-            band = (max(0, int(y0 - line)), min(h, int(y1 + 1.5 * line)))
+            band = (max(0, int(y0 - line)) & ~1, min(h, int(y1 + 1.5 * line)) & ~1)
             if band[1] - band[0] > 0.5 * h or band[1] - band[0] < 16:
                 self._dlg = None
                 return False
@@ -1485,11 +1489,59 @@ class TranslationPipeline:
         y0, y1 = d["band"]
         gray = cv2.cvtColor(np.ascontiguousarray(frame.image[y0:y1, :, :3]), cv2.COLOR_BGR2GRAY)
         ink = _ink(cv2.resize(gray, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA))
+        ink &= ~self._blinking(d, ink, (h // 2 + 1, ink.shape[1]), now)
         if d["ink"] is None or np.count_nonzero(ink ^ d["ink"]) > 12:
             d["t"] = now
-        d["ink"] = ink
+        d["ink"], d["seen"] = ink, now
         unread = d["read"] is None or np.count_nonzero(ink ^ d["read"]) > 12
-        return unread and now - d["t"] >= INK_READ
+        return unread and (now - d["t"] >= INK_READ or self._line_gone(d, frame))
+
+    def _blinking(self, d: dict, ink: np.ndarray, size: tuple, now: float) -> np.ndarray:
+        """Lo pequeño que parpadea o se mueve sin parar en el cuadro de diálogo (la flecha de «sigue»). No son letras:
+        si contara, parecería que la frase nunca acaba de escribirse. Se recuerda dónde está mientras dure la partida."""
+        import cv2
+
+        if self._anim is None or self._anim.shape != size:
+            self._anim = np.zeros(size, bool)
+        top = d["band"][0] // 2
+        anim = self._anim[top:top + ink.shape[0]]
+        if d.get("raw") is None:
+            d["raw"], d["off"], d["on"] = ink.copy(), np.full(ink.shape, -99.0), np.full(ink.shape, -99.0)
+            return anim
+        raw, off, on = d["raw"], d["off"], d["on"]
+        back = ink & ~raw & (now - off < BLINK_EVERY)      # se había apagado hace nada y vuelve a encenderse
+        twice = back & (now - on < BLINK_EVERY)            # ... y no es la primera vez: una frase nueva no hace eso
+        off[raw & ~ink] = now
+        on[back] = now
+        d["raw"] = ink.copy()
+        if np.count_nonzero(twice) >= 4:
+            line = max(10, min((b[3] for b, _ in self._dialog_seen), default=40)) / 2
+            near = cv2.dilate((now - on < BLINK_EVERY).astype(np.uint8), np.ones((7, 7), np.uint8))
+            _, labels, stats, _ = cv2.connectedComponentsWithStats(near)
+            for i in np.unique(labels[twice]):
+                if i and stats[i][2] <= 2.5 * line and stats[i][3] <= 2.5 * line:
+                    anim |= labels == i
+            for k in ("ink", "read"):
+                if d[k] is not None:
+                    d[k] = d[k] & ~anim
+        return anim
+
+    def _line_gone(self, d: dict, frame: Frame) -> bool:
+        """¿Ha desaparecido la frase que se está traduciendo? Hay que leer ya: si se esperase a que la siguiente acabe
+        de escribirse, la traducción de la anterior se quedaría encima."""
+        if d["read"] is None:
+            return False
+        for it in self._last_items:
+            if not it.translation or it.translation == it.key or not self._near_dialog(it.rect):
+                continue
+            x, y, w, h = it.rect
+            y0, x0 = max(0, int(y - frame.top - d["band"][0]) // 2), max(0, int(x - frame.left) // 2)
+            area = np.s_[y0:y0 + max(1, int(h) // 2), x0:x0 + max(1, int(w) // 2)]
+            was = d["read"][area]
+            n = np.count_nonzero(was)
+            if n >= 30 and np.count_nonzero(was & ~d["ink"][area]) > 0.6 * n:
+                return True
+        return False
 
     def _note_dialog(self, rect, now: float) -> None:
         rect = tuple(int(v) for v in rect[:4])
@@ -1562,13 +1614,31 @@ class TranslationPipeline:
         return not watch.pressed_since(now - QUIET_INPUT) or (self.cutscenes is not None
                                                                and self.cutscenes.auto_running())
 
+    def _even_size(self, rect, st) -> None:
+        """El cuadro de diálogo usa siempre la misma letra, pero el alto leído cambia con las letras de cada frase
+        ("What?" 66, "Is that a threat?" 50): cada traducción salía de un tamaño, y hasta con otra fuente. Se usa el
+        alto que más se repite en ese mismo sitio."""
+        near = [(rect[1] - y, h) for x, y, h in self._line_sizes.values()
+                if abs(x - rect[0]) <= 24 and 0.7 <= h / max(1.0, st.line_h) <= 1.45]
+        same = [h for dy, h in near if abs(dy) <= 0.5 * st.line_h]
+        if len(same) < 3:   # una frase que empieza en la segunda línea: la letra de la primera
+            same = [h for dy, h in near if 0.5 * st.line_h < dy <= 1.5 * st.line_h]
+        if len(same) >= 3:
+            st.line_h = float(sorted(same)[len(same) // 2])
+            st.sig = style_signature(st)
+
     def _stable_style(self, keys: list[str], detected) -> None:
         """La misma frase, siempre con el mismo aspecto (colores, tamaño y, por tanto, la misma letra): de una
         lectura a otra los colores medidos cambian un poco (brillos, animaciones) y la fuente elegida podía
         cambiar cada vez."""
-        for k, (_, _r, st) in zip(keys, detected):
+        for k, (_, rect, st) in zip(keys, detected):
             if st is None:
                 continue
+            if self._near_dialog(rect) and not getattr(st, "angle", 0.0) and sum(c.isalpha() for c in k) >= 4:
+                self._line_sizes.setdefault(k, (rect[0], rect[1], float(st.line_h)))
+                if len(self._line_sizes) > 60:
+                    del self._line_sizes[next(iter(self._line_sizes))]
+                self._even_size(rect, st)
             memo = self._style_memo.get(k)
             if memo is None:
                 self._style_memo[k] = (st.sig, st.fg, st.bg, st.line_h)
@@ -1681,14 +1751,25 @@ class TranslationPipeline:
         from ..fan.pack import normalize_key
 
         out = set()
+        closed = any(plain_text(k).count(")") > plain_text(k).count("(") for k in keys)   # (se cierra en otro trozo)
         for k, (_, rect, _st) in zip(keys, detected):
             nk = normalize_key(_MARKER.sub(" ", plain_text(k)))
             ended = bool(_FINISHED.search(plain_text(k)))
             hold = TYPE_HOLD_END if ended else TYPE_HOLD
+            if plain_text(k).startswith("(") and ")" not in plain_text(k) and not closed and self._near_dialog(rect):
+                if now - max(self._first_t.get(nk, now), self._grow_t.get(nk, -99.0)) < TYPE_HOLD_OPEN:
+                    out.add(k)
+                    continue
             quiet = self._dialog_quiet(rect, now)
-            if quiet is not None and quiet < hold and now - max(
-                    self._first_t.get(nk, now), self._grow_t.get(nk, -99.0)) < (TYPE_HOLD if ended else TYPE_HOLD_MAX):
+            if quiet and self._dlg is not None and self._dlg.get("seen", now) - self._dlg["t"] >= hold:
+                continue   # se ha visto que ya no salen más letras
+            since = max(self._first_t.get(nk, now), self._grow_t.get(nk, -99.0))
+            limit = TYPE_HOLD if ended else TYPE_HOLD_MAX
+            if quiet is not None and quiet < hold and now - since < limit:
                 out.add(k)   # se ven salir letras (aunque esta lectura aún no las tenga)
+            elif quiet is not None and quiet < hold and not ended and self._last_ocr < since + 0.8 * limit:
+                out.add(k)   # lleva mucho así: se lee otra vez, y si no ha crecido es que se mueve el fondo
+                self._recheck = True
             elif now - self._grow_t.get(nk, -99.0) < hold:
                 out.add(k)
             elif not ended and now - self._first_t.get(nk, now) < TYPE_HOLD and self._near_dialog(rect):
@@ -1802,6 +1883,8 @@ class TranslationPipeline:
         if regions_ok and self._last_read is not None:
             every /= 1.5   # (por tercios: cada uno cuesta algo más de la mitad que leerla entera)
         full_due = bool(refresh) and now - self._last_full >= every
+        if full_due and self._dlg is not None and now - self._dlg["t"] < 0.6 and now - self._last_full < every + 3.0:
+            full_due = False   # se está escribiendo una frase: primero ella, sin gastar tiempo en releer lo demás
         prev_small, cur_small = self._last_small, getattr(self, "_pending_small", None)
         gray = cv2.cvtColor(frame.image, cv2.COLOR_BGR2GRAY) if frame.image.ndim == 3 else frame.image
         # (si la captura ve nuestras traducciones, al ponerlas "cambia" la imagen justo ahí: se lee entera, como antes)
@@ -2959,6 +3042,11 @@ class TranslationPipeline:
         for h in hits:
             prev = old.get(h.key)
             st = prev.style if (prev is not None and prev.style is not None) else _style_from(h.style)
+            if prev is None or prev.style is None:
+                if not self._line_sizes and self.cutscenes is not None:   # lo aprendido otros días
+                    self._line_sizes = {s.key: (s.rect[0], s.rect[1], float(s.style["line_h"]))
+                                        for s in list(self.cutscenes.shots.values())[-40:] if s.style.get("line_h")}
+                self._even_size(h.rect, st)
             if st.erase_mask is None or st.erase_mask.shape[1::-1] != tuple(h.rect[2:]):
                 st.erase_mask = self.cutscenes.letters_mask(h.sid, (int(h.rect[2]), int(h.rect[3]))) if h.sid else None
             out.append(TranslatedItem(h.key, h.key, self._translations[h.key], tuple(h.rect), st, role="dialogue",

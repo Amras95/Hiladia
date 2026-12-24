@@ -1063,7 +1063,8 @@ class InplaceOverlay(OverlayBase):
             return
         if st is not None and self.cfg.match_game_style and (
                 getattr(st, "inline_imgs", None) or (getattr(st, "highlights", None) and "{" in text)):
-            self._paint_inline(p, box, text, st, start_px, bg, fg, right_limit, dpr)
+            self._paint_inline(p, box, text, st, start_px, bg, fg, right_limit, dpr,
+                               room=self._room(item, box))
             return
         text = _plain(text)
         width = int(max(box.width(), 60))
@@ -1073,9 +1074,12 @@ class InplaceOverlay(OverlayBase):
             cap = max(box.width(), right_limit - box.x())
             min_px = max(9, int(start_px * 0.65))   # más pequeño ya no se lee bien
             px = start_px
+            # (una frase de diálogo tiene sitio a la derecha: no se encoge para ocupar lo mismo que el inglés)
+            # (hasta dejar a la derecha el mismo margen que a la izquierda)
+            room = self._room(item, box)
             while px > min_px and (QFontMetrics(self._font_px(px)).horizontalAdvance(text) > cap
                                    or (px > start_px * 0.75 and
-                                       QFontMetrics(self._font_px(px)).horizontalAdvance(text) > box.width() * 1.12)):
+                                       QFontMetrics(self._font_px(px)).horizontalAdvance(text) > room)):
                 px -= 1
             font = self._font_px(px)
             fm = QFontMetrics(font)
@@ -1219,7 +1223,7 @@ class InplaceOverlay(OverlayBase):
         return font, fm, ih, lines, widest
 
     def _paint_inline(self, p: QPainter, box: QRectF, text: str, st, start_px: int, bg: QColor, fg: QColor,
-                      right_limit: float, dpr: float) -> None:
+                      right_limit: float, dpr: float, room: float = 0.0) -> None:
         """Frase con iconos de tecla dentro ("Pulsa [Q] para…") o con palabras de otro color: una sola letra para
         toda la frase, los iconos dibujados en su sitio dentro de la traducción y las palabras {resaltadas} con
         su color."""
@@ -1236,7 +1240,7 @@ class InplaceOverlay(OverlayBase):
             font, fm, ih, lines, widest = got
             chosen = (px, got)
             fits = len(lines) == 1 if single else len(lines) * fm.lineSpacing() <= box.height() * 1.1 + 1
-            if fits and (not single or widest <= box.width() * 1.12 or px <= start_px * 0.75):
+            if fits and (not single or widest <= max(room, box.width() * 1.12) or px <= start_px * 0.75):
                 break
         px, (font, fm, ih, lines, widest) = chosen
         total_h = len(lines) * fm.lineSpacing()
@@ -1306,6 +1310,11 @@ class InplaceOverlay(OverlayBase):
             self._plate_cache[id(source)] = img
         px, py, pw, ph = st.plate_rect
         return img[1], self._to_local((px + dx, py + dy, pw, ph)), float(getattr(st, "plate_busy", 0.0))
+
+    def _room(self, item, box: QRectF) -> float:
+        """Ancho que puede ocupar una traducción de una línea antes de encoger la letra."""
+        wide = self.width() - 2 * box.x() if getattr(item, "role", "") == "dialogue" else 0.0
+        return max(box.width() * 1.12, wide)
 
     def _fit_two_lines(self, text: str, cap: float, box_h: float, start_px: int):
         """Tamaño de letra más grande con el que el texto cabe en `cap` de ancho y, como mucho, dos líneas
