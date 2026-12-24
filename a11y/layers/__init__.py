@@ -28,6 +28,6 @@ LAYERS: list[LayerInfo] = [
               "Lleva los controles a las teclas que mejor te vengan: con pocas teclas, sin mantener ni combinar.",
               "Media · cambia las entradas si eliges reasignar; en modo guía no toca nada", True),
     LayerInfo("gaze", 4, "Control con la mirada",
-              "Webcam para mover al personaje hacia donde miras y controles en pantalla.",
+              "Botones grandes en pantalla que se eligen mirándolos. Con la cámara o con el puntero.",
               "Alta · controla el juego", False),
 ]

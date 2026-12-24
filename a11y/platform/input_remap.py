@@ -364,6 +364,12 @@ class _Worker:  # pragma: no cover - requiere Windows
                         return
                     if isinstance(order, tuple) and order[0] == "perform":
                         self._send(self.engine.perform(order[1], now))
+                    elif isinstance(order, tuple) and order[0] == "hold_turn":
+                        self._send(self.engine.hold_turn(order[1], now))
+                    elif order == "end_hold":
+                        self._send(self.engine.end_hold(now))
+                    elif order == "release":
+                        self._send(self.engine.release())
                     elif isinstance(order, tuple) and order[0] == "turn_speed":
                         self.profile.turn_speed = order[1]
                     beat = now
@@ -431,9 +437,21 @@ class RemapProcess:
         return news
 
     def perform(self, action: str) -> None:
-        """Pide una acción suelta (probar un giro; en el futuro, la mirada). Solo se hace con el juego delante."""
+        """Pide una acción suelta (probar un giro, la mirada). Solo se hace con el juego delante."""
+        self._order(("perform", action))
+
+    def hold_turn(self, action: str) -> None:
+        self._order(("hold_turn", action))
+
+    def end_hold(self) -> None:
+        self._order("end_hold")
+
+    def release(self) -> None:
+        self._order("release")
+
+    def _order(self, order) -> None:
         try:
-            self.conn.send(("perform", action))
+            self.conn.send(order)
         except (OSError, EOFError):
             pass
 

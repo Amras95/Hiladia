@@ -21,7 +21,7 @@ _PATTERNS = [
     r"\bsteam (?:overlay|input|deck)?\b.*\b(?:shift|tab|press)\b", r"\bpress\b.*\bshift\s*\+\s*tab\b",
     r"\best[áa] jugando\b", r"\bse ha conectado\b", r"\best[áa] (?:conectad[oa]|en l[íi]nea)\b",
     r"\blogro desbloqueado\b", r"\bte ha enviado un (?:mensaje|regalo)\b", r"\bmay[úu]s\s*\+\s*tab\b",
-    r"\bahora juega a\b",
+    r"\bahora juega a\b", r"^\W*jugando\s*(?:a\s*)?:", r"^\W*(?:now )?playing\s*:",
     # Xbox Game Bar / Windows
     r"\bwin\s*\+\s*(?:g|alt\s*\+\s*r)\b", r"\bgame bar\b", r"\bxbox game bar\b",
     # NVIDIA / AMD

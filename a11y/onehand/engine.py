@@ -24,6 +24,7 @@ RAMP_FROM = 0.4
 HOLD = 0.35           # a partir de aquí, la tecla de avanzar se está manteniendo
 SHORT_MIDDLE = 0.5    # el botón central abre la lista al soltarlo si no se mantuvo
 MIDDLE = "mouse:middle"
+GAZE = "gaze"         # hace de tecla para lo que se mantiene con la mirada
 _STEER = {"move_left": "turn_left", "move_right": "turn_right"}
 _PREV = {"turn_left", "look_up", "move_left", "move_forward", "advance"}
 _NEXT = {"turn_right", "look_down", "move_right", "move_back"}
@@ -154,10 +155,34 @@ class Engine:
         return self._take()
 
     def perform(self, action: str, now: float) -> list:
-        """Pide una acción sin tecla (la lista de acciones; en el futuro, la mirada)."""
+        """Pide una acción sin tecla (la lista de acciones, la mirada)."""
         self._out = []
         if self.state == ACTIVE:
             self._tap(action, now)
+        return self._take()
+
+    def hold_turn(self, action: str, now: float) -> list:
+        """Gira la cámara hasta `end_hold` (mientras se mira el botón). Solo los giros: lo demás es un toque."""
+        self._out = []
+        if self.state == ACTIVE and action in TURNS and GAZE not in self._turning and GAZE not in self._by_key:
+            chord = self._game_turn_chord(action)
+            if chord:
+                self._down(chord)
+                self._by_key[GAZE] = chord
+            else:
+                self._begin_turning()
+                self._turning[GAZE] = (*TURNS[action], now, True)
+        return self._take()
+
+    def end_hold(self, now: float) -> list:
+        self._out = []
+        self._let_go(GAZE, now)
+        return self._take()
+
+    def release(self) -> list:
+        """Suelta todo sin desactivar la capa (al descansar la mirada)."""
+        self._out = []
+        self._release_all()
         return self._take()
 
     # ----------------------------------------------------- pulsar y soltar

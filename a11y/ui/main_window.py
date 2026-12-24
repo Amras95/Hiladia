@@ -29,6 +29,8 @@ from .common import app_icon, bgr_to_qimage, stylesheet
 from .fan_dialog import FanDialog
 from .glossary_dialog import GlossaryDialog
 from .web_lookup import WebLookupThread
+from .gaze_board import GazeBoard
+from .gaze_section import GazeSection
 from .onehand_panel import OneHandPanel
 from .onehand_section import OneHandSection
 from .overlay import InplaceOverlay, OverlayBase, PanelOverlay
@@ -347,6 +349,12 @@ class MainWindow(QMainWindow):
         v.addWidget(_label("Capa 3 · Juego a una mano", "h2"))
         self.onehand = OneHandSection(self.cfg)
         v.addWidget(self.onehand)
+
+        # ------------------------------------------------ capa 4: la mirada
+        v.addSpacing(6)
+        v.addWidget(_label("Capa 4 · Control con la mirada (en pruebas)", "h2"))
+        self.gaze = GazeSection(self.cfg, self.onehand)
+        v.addWidget(self.gaze)
         v.addStretch(1)
 
         # ------------------------------------------------------ menús
@@ -864,7 +872,7 @@ class MainWindow(QMainWindow):
         # El panel de subtítulos no se tapa si la captura no lo ve (WGC, u oculto de las capturas): taparlo borraría
         # el texto del juego que haya debajo (con el panel abajo, el cuadro de diálogo entero)
         self._own_hwnds = [int(w.winId()) for w in QApplication.topLevelWidgets()
-                           if w.isVisible() and not isinstance(w, (OverlayBase, RegionSelector, OneHandPanel))
+                           if w.isVisible() and not isinstance(w, (OverlayBase, RegionSelector, OneHandPanel, GazeBoard))
                            and not (isinstance(w, SubtitleLog) and (w.excluded or self._capture_mode == "wgc"))]
         self._fs_checks += 1
         if self._fs_checks % 4 == 0:  # cada 2 s
@@ -1543,6 +1551,7 @@ class MainWindow(QMainWindow):
             return
         self._shut = True
         self.onehand.close_layer()
+        self.gaze.close_layer()
         self.updates.close_jobs()
         if self.worker is not None:
             self.stop()

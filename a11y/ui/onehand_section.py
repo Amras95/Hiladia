@@ -82,6 +82,7 @@ class OneHandSection(QFrame):
         self.process: RemapProcess | None = None
         self.panel: OneHandPanel | None = None
         self._picked: win32.WindowInfo | None = None   # la elegida a mano: puede no salir en la lista normal
+        self.other_layer = ""                          # aviso si la capa 4 está activa: las dos a la vez se estorban
         self._pid = 0
         self._ticks = 0
         self._count = (0, 0)                           # pulsaciones recibidas y enviadas
@@ -330,6 +331,9 @@ class OneHandSection(QFrame):
             self.start()
 
     def start(self) -> None:
+        if self.other_layer:
+            self.status.setText(self.other_layer)
+            return
         w = self.game_combo.currentData()
         if w is None or not win32.is_window(w.hwnd):
             self.status.setText("El juego no está abierto. Ábrelo y elígelo otra vez.")

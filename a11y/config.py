@@ -145,6 +145,16 @@ class OneHandConfig:
 
 
 @dataclass
+class GazeConfig:
+    dwell_ms: int = 900              # cuánto hay que mirar un botón para elegirlo
+    size: int = 24                   # tanto por ciento de la pantalla que ocupa cada botón
+    opacity: int = 55                # de los botones que no se miran
+    source: str = "pointer"          # pointer (el puntero) | camera (los ojos)
+    camera: int = 0
+    camera_ok: bool = False          # ha dado permiso para encender la cámara
+
+
+@dataclass
 class HotkeyConfig:
     toggle_overlay: str = "Ctrl+Alt+T"
     toggle_running: str = "Ctrl+Alt+P"
@@ -178,6 +188,7 @@ class AppConfig:
     voice: VoiceConfig = field(default_factory=VoiceConfig)
     community: CommunityConfig = field(default_factory=CommunityConfig)
     onehand: OneHandConfig = field(default_factory=OneHandConfig)
+    gaze: GazeConfig = field(default_factory=GazeConfig)
     config_version: int = 6
 
     # ------------------------------------------------------------------ io

@@ -231,6 +231,10 @@ class StepResult:
 
 # Números sueltos ("3 keys") cambian el sentido; un dígito dentro de una palabra ("Ga1lery") es ruido del OCR
 GROW_QUIET = 0.9   # s sin crecer para dar por terminada una frase que se estaba escribiendo
+RECALL_WHOLE = 0.7  # parte de una frase ya conocida que hay que leer para poner su traducción entera
+TYPE_HOLD = 0.35   # s sin crecer para enseñar la traducción de un texto del cuadro de diálogo que no acaba en punto
+TYPE_HOLD_MAX = 1.2   # ... como mucho (con un fondo que se mueve nunca parecería quieto)
+TYPE_HOLD_END = 0.2   # ... y si acaba en punto ("Hmph." puede seguir: "Hmph. You've got some nerve…")
 INK_READ = 0.12    # s sin letras nuevas en el cuadro de diálogo para leerlo
 INK_DONE = 0.65    # s sin letras nuevas para dar por terminada una frase que acaba en punto (. ! ? …)
 NEW_QUIET = 0.5    # s que tiene que llevar una frase nueva en pantalla (texto que pasa solo) antes de traducirla
@@ -1464,7 +1468,9 @@ class TranslationPipeline:
 
         self._dialog_seen = [(b, t) for b, t in self._dialog_seen if now - t < 60.0]
         h, w = frame.image.shape[:2]
-        if not self._dialog_seen or not self._unattended(now) or self._sees_self(now):
+        # En un diálogo que avanza el jugador también se vigila (para no traducir media frase), hasta 60 s después del último
+        talking = getattr(self.service, "defer_fast", False) and bool(self._dialog_seen)
+        if not self._dialog_seen or not (talking or self._unattended(now)) or self._sees_self(now):
             self._dlg = None
             return False
         d = self._dlg
@@ -1492,7 +1498,7 @@ class TranslationPipeline:
     @property
     def watching_dialog(self) -> bool:
         """¿Se están vigilando las letras de una frase que pasa sola? (hay que mirar a menudo)"""
-        return self._dlg is not None
+        return self._dlg is not None and (time.monotonic() - self._dlg["t"] < 2.0 or self._unattended(time.monotonic()))
 
     def _dialog_quiet(self, rect, now: float) -> float | None:
         """s que lleva sin cambiar el cuadro de diálogo, si esta frase está en él y se ha leído tal como está ahora."""
@@ -1667,6 +1673,55 @@ class TranslationPipeline:
                 log.debug("No se pudo cargar la memoria de frases", exc_info=True)
                 self._memory = LineMemory()
         return self._memory
+
+    def _still_typing(self, keys: list[str], detected, now: float) -> set[str]:
+        """Frases del cuadro de diálogo a las que aún les están saliendo letras. "Hmph. You've got" puede tener ya su
+        traducción guardada de otra vez, pero ponerla tapa medio texto y deja el resto en inglés: se espera a que la
+        frase se quede quieta. Solo con las traducciones "de golpe" (si no, se enseña la provisional a propósito)."""
+        from ..fan.pack import normalize_key
+
+        out = set()
+        for k, (_, rect, _st) in zip(keys, detected):
+            nk = normalize_key(_MARKER.sub(" ", plain_text(k)))
+            ended = bool(_FINISHED.search(plain_text(k)))
+            hold = TYPE_HOLD_END if ended else TYPE_HOLD
+            quiet = self._dialog_quiet(rect, now)
+            if quiet is not None and quiet < hold and now - max(
+                    self._first_t.get(nk, now), self._grow_t.get(nk, -99.0)) < (TYPE_HOLD if ended else TYPE_HOLD_MAX):
+                out.add(k)   # se ven salir letras (aunque esta lectura aún no las tenga)
+            elif now - self._grow_t.get(nk, -99.0) < hold:
+                out.add(k)
+            elif not ended and now - self._first_t.get(nk, now) < TYPE_HOLD and self._near_dialog(rect):
+                out.add(k)
+        return out
+
+    def _rejoin_known(self, detected: list) -> list:
+        """Una frase con una palabra de otro color se lee a veces en dos trozos, y lo de en medio se pierde ("My name" +
+        "Miles Edgeworth."). Si entre los dos son una frase ya conocida del juego, se pone la frase entera."""
+        memory = self.memory()
+        if memory is None or not len(memory) or len(detected) < 2:
+            return detected
+        from ..fan.pack import normalize_key
+
+        out = list(detected)
+        for a in detected:
+            done = memory.complete(a[0]) if a in out else None
+            if done is None:
+                continue
+            full, ka = normalize_key(done[0]), normalize_key(a[0])
+            ax, ay, aw, ah = a[1]
+            for b in out:
+                bx, by, bw, bh = b[1]
+                kb = normalize_key(b[0])
+                if (b is a or len(kb) < 4 or abs((by + bh / 2) - (ay + ah / 2)) > 0.4 * min(ah, bh)
+                        or not -0.3 * ah <= bx - (ax + aw) <= 3.0 * ah
+                        or not full.endswith(kb) or not 0 <= len(full) - len(ka) - len(kb) <= 6):
+                    continue
+                x, y = min(ax, bx), min(ay, by)
+                rect = (x, y, max(ax + aw, bx + bw) - x, max(ay + ah, by + bh) - y)
+                out = [(done[0], rect, a[2]) if d is a else d for d in out if d is not b]
+                break
+        return out
 
     def _recall(self, keys: list[str]) -> None:
         """Lo que ya se tradujo otras veces se pone al momento, sin traducir en directo:
@@ -2237,7 +2292,7 @@ class TranslationPipeline:
             result.ocr_ms = (time.perf_counter() - t0) * 1000
             raw_read = list(detected)
             mine = self._drop_own_output(detected)
-            detected = self._drop_notifications(mine, frame)
+            detected = self._rejoin_known(self._drop_notifications(mine, frame))
             self._note_vanished({normalize(d[0]) for d in detected})
             if self.debug is not None:
                 kept_own, kept = {id(d) for d in mine}, {id(d) for d in detected}
@@ -2295,8 +2350,10 @@ class TranslationPipeline:
         heights = sorted(st.line_h for _, _, st in detected if st is not None)
         if len(heights) >= 3:
             median_h = heights[len(heights) // 4]  # el texto "normal" de la pantalla (menús, botones)
-            for k, (_, _, st) in zip(keys, detected):
-                if k not in self._translations and st is not None and looks_like_logo(k, st.line_h, median_h):
+            for k, (_, r, st) in zip(keys, detected):
+                # (una frase corta de diálogo, "Shut up.", también es grande al lado de los botones o de un aviso)
+                if (k not in self._translations and st is not None and looks_like_logo(k, st.line_h, median_h)
+                        and not _FINISHED.search(plain_text(k)) and not self._near_dialog(r)):
                     self._translations[k] = k  # rótulo del logotipo ("PROSECUTOR'S GAMBIT"): no se traduce
         # Texto cortado por el borde de la imagen mientras algo entra o sale deslizándose ("meplay" de
         # "Gameplay"): no se traduce todavía; en cuanto se quede quieto (o entre del todo) sí.
@@ -2304,14 +2361,18 @@ class TranslationPipeline:
         moving = prev_step is not None and not settled and changed
         edge = set() if not moving else {k for k, (_, r, _) in zip(keys, detected) if self._seen.get(k, 0) < 2
                                          and ((r[0] - frame.left <= 2) != (r[0] + r[2] - frame.left >= fw - 2))}
-        unknown = [k for k in keys if k not in self._translations]
-        if unknown:
-            self._translations.update(self.service.cached(unknown))
-        self._recall(keys)
         now = time.monotonic()
         growing = self._track_growth(keys, detected, now)
         self._early = {k: t for k, t in self._early.items() if k in growing}
         deferred = bool(getattr(self.service, "defer_fast", False)) and getattr(self.service, "fast", None) is not None
+        typing = self._still_typing(keys, detected, now) if getattr(self.service, "defer_fast", False) else set()
+        typing -= set(cine_keys)   # (la frase reconocida de una cinemática se pone entera desde el principio)
+        unknown = [k for k in keys if k not in self._translations and k not in typing]
+        if unknown:
+            self._translations.update(self.service.cached(unknown))
+        self._recall([k for k in keys if k not in typing])
+        if getattr(self.service, "defer_fast", False):   # "de golpe": o entera (si ya se lee casi toda) o nada, no a trozos
+            self._recalled = {k: (tr, 1.0) for k, (tr, done) in self._recalled.items() if done >= RECALL_WHOLE}
         to_translate = []
         for k in dict.fromkeys(keys):
             if k in self._translations or k in self._recalled:
@@ -2322,6 +2383,8 @@ class TranslationPipeline:
                     self._early[k] = now
                     self.service.translate([k])
                 continue
+            if k in typing:
+                continue  # le están saliendo letras: ni se pide ni se enseña
             if k in growing:
                 continue  # la frase aún se está escribiendo (o acaba de crecer): se espera a que termine
             similar = self._similar_translation(k)
@@ -2378,6 +2441,9 @@ class TranslationPipeline:
             if k in self._recalled and k not in self._translations:
                 tr, progress = self._recalled[k]
                 items.append(TranslatedItem(k, k, tr, rect, style, progress=progress))
+                continue
+            if k in typing and self._translations.get(k) != k:
+                items.append(TranslatedItem(k, k, None, rect, style))
                 continue
             if self._early.get(k):   # pedida antes de tiempo: no se enseña hasta saber que no sigue
                 items.append(TranslatedItem(k, k, None, rect, style))

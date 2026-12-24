@@ -37,6 +37,7 @@ python -m PyInstaller --noconfirm --clean --windowed ^
     --collect-all sentencepiece ^
     --collect-all windows_capture ^
     --add-data "a11y\translate\argos_index.json;a11y\translate" ^
+    --add-data "a11y\gaze\models;a11y\gaze\models" ^
     --collect-all winocr ^
     --collect-submodules winrt ^
     hiladia.py || goto :error

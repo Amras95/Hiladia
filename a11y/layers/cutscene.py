@@ -85,6 +85,19 @@ def grows_into(short: str, long: str) -> bool:
     return len(a) >= 8 and SequenceMatcher(None, a, b[:len(a)]).ratio() >= 0.85
 
 
+def _pieces_of(part: str, whole: str) -> bool:
+    """¿`part` son trozos sueltos de `whole`, en orden? ("Sorry, mayb verdict is": el principio de cada línea de una
+    frase de dos líneas, leído a medias)."""
+    at = 0
+    words = part.split()
+    for w in words:
+        i = whole.find(w, at)
+        if i < 0:
+            return False
+        at = i + len(w)
+    return len(words) >= 3
+
+
 def _scrolls(a: str, b: str) -> bool:
     """¿`b` es `a` desplazado (texto que pasa de derecha a izquierda)? Un trozo del medio o del final de `a`
     está al principio de `b`."""
@@ -268,13 +281,16 @@ class CutsceneMemory:
         inglés (manda la última versión limpia que se vio)."""
         if input_watch is None or not getattr(input_watch, "available", False):
             return  # sin saber si se pulsa algo no se distingue una cinemática de un diálogo normal
+        from .notifications import is_notification
+
         # No hace falta que esté traducida: en las cinemáticas la frase a veces desaparece antes de que dé tiempo.
         # Se graba igual (su recorte y su texto) y se traduce después, con calma (repaso de la cinemática).
         done = [it for it in items if getattr(it, "role", "") == "dialogue" and not it.stuck
                 and it.progress is None   # (las reconocidas por su recorte también: son parte de la cinemática)
                 and not (it.translation and it.translation == it.key and not it.live)
                 and not _covered(it.rect, covered)]
-        done = [it for it in done if not self._ticker(it, now) and not _ui_junk(it.key)]
+        done = [it for it in done if not self._ticker(it, now) and not _ui_junk(it.key)
+                and not is_notification(it.key, it.rect, frame_rect)]
         if not done:
             return
         it = max(done, key=lambda i: i.rect[2] * i.rect[3])   # la frase principal (la más grande)
@@ -601,9 +617,12 @@ class CutsceneMemory:
         también) y en las cinemáticas se sustituye por la frase completa ("Ayer fui a mi casa"). Así, al repetirse,
         en cuanto empieza a salir se reconoce la completa y su traducción sale entera de golpe, sin pasar por la
         traducción de un trozo. Devuelve cuántas se han borrado."""
+        from .notifications import is_notification
+
         before = len(self.shots)
         # lo que no es una frase de cinemática: la barra de controles y las cintas de texto que pasan
-        junk = {sid for sid, sh in self.shots.items() if _ui_junk(sh.key)}
+        junk = {sid for sid, sh in self.shots.items()
+                if _ui_junk(sh.key) or is_notification(sh.key, sh.rect, sh.frame)}   # (ni los avisos de Steam)
         items = list(self.shots.items())
         for i, (sa, a) in enumerate(items):
             for sb, b in items[i + 1:]:
@@ -631,7 +650,7 @@ class CutsceneMemory:
             if oid == sid or oid not in self.shots or tuple(o.frame[2:]) != tuple(s.frame[2:]):
                 continue
             ns, no = _norm(s.key), _norm(o.key)
-            if len(ns) >= MIN_CHARS and len(ns) < len(no) and ns in no and _overlap(s.rect, o.rect) > 0.8:
+            if len(ns) >= MIN_CHARS and len(ns) < len(no) and (ns in no or _pieces_of(ns, no)) and _overlap(s.rect, o.rect) > 0.8:
                 # un trozo de la frase entera, dentro de su recuadro (la 2.ª línea sola: "Kaname Date of ABIS.."):
                 # manda la entera
                 self._merge(sid, oid)
@@ -802,6 +821,10 @@ class CutsceneMemory:
         seen_ids = set()
         exp_list = self._expected(now)
         expected = set(exp_list)
+        gone: set[str] = set()   # frases de esta cinemática que ya pasaron: no vuelven a "empezar a salir"
+        if self._active is not None and now - self._active_until < 30.0 and self._active[0] < len(self.runs):
+            r0, i0 = self._active
+            gone = set(self.runs[r0][:i0]) - {self.runs[r][j] for r, j in exp_list} - {self.runs[r0][i0]}
         found: list[tuple] = []   # (letras reconocidas en px, preferencia, r, i, Hit)
         for r, i in self.candidates():
             sid = self.runs[r][i]
@@ -829,6 +852,9 @@ class CutsceneMemory:
             if full < MATCH:
                 # todavía no está entera: ¿están saliendo sus primeras letras? Se mira el trozo más largo que ya
                 # coincide: con 2-3 letras "The night…" y "Then the…" son iguales; con más, no
+                if sid in gone or now - self._complete.get(sid, -1e9) < 30.0:
+                    self._started.pop(sid, None)
+                    continue   # ya salió entera: esto es otra frase que empieza igual
                 soon = (r, i) in expected
                 min_pw = max(MIN_PREFIX_ARMED if soon else MIN_PREFIX_PX, int(tw * (0.0 if soon else PREFIX)))
                 if min_pw >= tw:
@@ -850,17 +876,15 @@ class CutsceneMemory:
                         continue
                     _, score, _, ploc = cv2.minMaxLoc(cv2.matchTemplate(pwin, pre, cv2.TM_CCOEFF_NORMED))
                     if score >= need:
-                        evidence, loc = pw, ploc
+                        if not self._other_letters(small, tpl[:first_h], x0 + ploc[0], y0 + ploc[1], pw):
+                            evidence, loc = pw, ploc
                         break
                 if not evidence:
                     self._started.pop(sid, None)
                     continue
                 typing = True
-            # preferencia (menor = mejor): la que toca en la cinemática; una que ya salió entera y ahora solo
-            # coincide por el principio es casi siempre otra frase que empieza igual
+            # preferencia (menor = mejor): la que toca en la cinemática
             rank = exp_list.index((r, i)) if (r, i) in expected else 50 + i
-            if typing and now - self._complete.get(sid, -1e9) < 30.0:
-                rank += 100
             mx = int(round((x0 + loc[0]) / SCALE)) + frame_rect[0]
             my = int(round((y0 + loc[1]) / SCALE)) + frame_rect[1]
             found.append((evidence, rank, r, i, Hit(shot.key, (mx, my, w, h), None, shot.style, typing, sid)))
@@ -913,6 +937,24 @@ class CutsceneMemory:
         if len(self._since) > 200:
             self._since = {k: v for k, v in self._since.items() if now - v[1] < 10}
         return hits
+
+    def _other_letters(self, small: np.ndarray, pre: np.ndarray, x: int, y: int, pw: int) -> bool:
+        """Coincide el principio de la frase, pero lo que sigue ya está escrito y es otra cosa ("March 14, 2:05" no es
+        "March 14, 1:16", ni "(I hope" es "(It's hard"). `pre`: primera línea del recorte; (x, y): dónde encaja."""
+        import cv2
+
+        step = max(12, int(pre.shape[0] * 0.8))   # un par de letras
+        nxt = pre[:, pw:pw + step]
+        win = small[y:y + pre.shape[0], x + pw:x + pw + nxt.shape[1]]
+        if nxt.shape[1] < 8 or win.shape != nxt.shape or float(nxt.std()) < 8:
+            return False
+        # solo hasta la última letra que ya ha salido: lo que falta por escribir no cuenta como diferencia
+        g = win.astype(np.int16)
+        cols = np.flatnonzero((np.abs(g - int(np.median(g))) > 60).any(axis=0))
+        if not len(cols) or cols[-1] < 7 or float(win.std()) < 0.4 * float(nxt.std()):
+            return False   # ahí aún no hay letras
+        a, b = win[:, :cols[-1] + 1], nxt[:, :cols[-1] + 1]
+        return float(b.std()) < 8 or float(cv2.matchTemplate(a, b, cv2.TM_CCOEFF_NORMED)[0, 0]) < 0.4
 
     def _has_ink(self, small: np.ndarray, frame_rect: tuple, rect: tuple, sid: str) -> bool:
         """¿Sigue habiendo letras donde estaba la frase? (si se ha ido, la zona queda lisa)"""

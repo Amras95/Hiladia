@@ -17,7 +17,7 @@ asegura que esté permitido: en juegos en línea, mira antes sus normas.
 | 1 · Traducción en pantalla | OCR del juego y traducción en un panel que deja pasar los clics | **Hecha** |
 | 2 · Avisos de ataques | Patrones de enemigos guardados en local y aviso de la zona que hay que esquivar | Pendiente |
 | 3 · Juego a una mano | Lleva los controles a las teclas que mejor te vengan, con guía o reasignando | **Primera versión** (los grupos de MMORPG, sin probar aún en un juego) |
-| 4 · Control con la mirada | Webcam y seguimiento de la mirada, con controles en pantalla | Pendiente |
+| 4 · Control con la mirada | Botones grandes en pantalla que se eligen mirándolos | En pruebas |
 
 > El nombre visible está en `APP_NAME` (`a11y/__init__.py`). `APP_ID` es el nombre de la carpeta de datos: no lo cambies
 > después de publicar la app, o se perderán la configuración, la caché y los glosarios. Por eso sigue siendo
@@ -123,6 +123,26 @@ Se pueden cambiar en *Aplicación → Ajustes → Atajos*.
 - **Se para sola** al salir del juego, y suelta todo si Hiladia falla o se cierra.
 - **No funciona** con juegos abiertos como administrador. Algunos juegos ven los botones del ratón aunque Hiladia los use:
   en «Solo ratón», quítales antes su función en los ajustes del juego.
+
+### Control con la mirada (en pruebas)
+
+Ocho botones grandes en los bordes de la pantalla y el centro libre. Se mira uno hasta que se llena y se elige, sin pulsar
+nada. Los giros duran mientras se miran; lo demás se hace una vez y, para repetir, hay que apartar la mirada. «Más» cambia de
+página y «Descansar» suelta todo y esconde los demás botones. Empieza siempre descansando.
+
+Usa el juego y las teclas elegidos en la capa 3, con su mismo bloqueo por antitrampas y su parada de emergencia. No se pueden
+activar las dos a la vez. «Probar sin juego» enseña el tablero sin enviar nada.
+
+Se apunta de dos maneras:
+
+- **Con el puntero**, sin clic, o con un aparato que lo mueva con los ojos o la cabeza. No sirve en juegos que lo ocultan o
+  giran la cámara con él.
+- **Con los ojos, por la cámara.** Primero hay que calibrarla: mirar nueve puntos, sin pulsar nada. Una webcam acierta por
+  zonas, así que se elige el botón más cercano a la mirada. Ayuda tener luz delante, estar cerca y no mover mucho la cabeza;
+  si cambias de postura, repite la calibración. Si deja de ver la cara 3 segundos, suelta todo y descansa.
+
+La cámara está apagada hasta que se calibra, se prueba o se activa, y la primera vez se pide permiso. Las imágenes no se guardan
+ni salen del PC. Los modelos que encuentran la cara y los iris son de MediaPipe (ver `a11y/gaze/models/LEEME.md`).
 
 ### Traductores
 
