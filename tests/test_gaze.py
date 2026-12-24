@@ -263,3 +263,24 @@ def test_editor_keeps_the_chosen_buttons(section):
     assert d.pages()[:2] == b.pages
     d.combos[0][0].setCurrentIndex(d.combos[0][0].findData("map"))
     assert d.pages()[0][0] == "map"
+
+
+def test_gaze_with_the_effortless_profile_walks_runs_turns_and_rests():
+    from tests.test_onehand_engine import effortless
+
+    source = effortless(template="effortless").e.p
+    source.actions["run"].toggle = True
+    p = sec.gaze_profile(source)
+    e = Engine(p)
+    run = p.actions["run"].chord
+    e.perform("run", 0.0)
+    assert e.held == []                                   # correr espera a que se ande
+    e.perform("advance", 0.1)
+    walking = set(e.held)
+    assert walking >= {*p.actions["move_forward"].chord, *run}
+    e.hold_turn("turn_left", 0.2)
+    e.tick(0.3)
+    e.end_hold(0.4)
+    assert set(e.held) == walking                         # mirar a un lado no para
+    e.release()
+    assert e.held == [] and not e.busy

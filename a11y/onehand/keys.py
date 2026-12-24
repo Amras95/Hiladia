@@ -17,6 +17,10 @@ _SCAN = {
     "F10": 0x44, "F11": 0x57, "F12": 0x58, "Intro num.": 0x11C, "Ctrl der.": 0x11D, "Alt Gr": 0x138, "Inicio": 0x147,
     "Arriba": 0x148, "Izquierda": 0x14B, "Derecha": 0x14D, "Fin": 0x14F, "Abajo": 0x150, "Supr": 0x153,
     "Windows": 0x15B, "Windows der.": 0x15C,
+    # teclado numérico: varios juegos antiguos se manejan con él
+    "7 num.": 0x47, "8 num.": 0x48, "9 num.": 0x49, "- num.": 0x4A, "4 num.": 0x4B, "5 num.": 0x4C, "6 num.": 0x4D,
+    "+ num.": 0x4E, "1 num.": 0x4F, "2 num.": 0x50, "3 num.": 0x51, "0 num.": 0x52, ". num.": 0x53, "* num.": 0x37,
+    "/ num.": 0x135,
 }
 _NAMES = {v: k for k, v in _SCAN.items()}
 MOUSE = {"mouse:left": "Clic izquierdo", "mouse:right": "Clic derecho", "mouse:middle": "Botón central",

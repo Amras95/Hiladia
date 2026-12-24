@@ -91,6 +91,13 @@ Se pueden cambiar en *Aplicación → Ajustes → Atajos*.
 
 1. Abre el juego, elígelo en la lista por su título (o pulsa **Elegir aplicación abierta…** y búscalo con miniaturas). Cada juego guarda su perfil.
 2. Elige una plantilla:
+   - **Sin esfuerzo:** todo a toques, sin mantener ninguna tecla. La primera vez pregunta qué teclas te resultan cómodas, de
+     una a ocho, y vale para todos los juegos. Un toque anda y otro para; cada giro se detiene solo, y lo que no cabe en tus
+     teclas va a una lista. Con una o dos teclas, la lista avanza sola y un toque elige. En **Teclas del juego…** se ponen
+     las del juego pulsándolas una a una. El **modo menú** hace que cada toque mueva el cursor una sola vez; en Final Fantasy VII (Steam Edition) se pone y se quita solo,
+     porque Hiladia reconoce en la imagen los combates, menús y diálogos, y además se deja de andar al cambiar de pantalla. **Correr**
+     se pone y se quita con un toque, y solo mantiene su tecla mientras se anda. Si eliges teclas con
+     forma de flechas (`W` `A` `S` `D`, `I` `J` `K` `L`…), andar va en ellas. Si puedes mantener teclas, se anda como siempre.
    - **Movilidad reducida:** pocas teclas juntas. `W` y `S` andan, `A` y `D` giran la cámara, `R` y `F` miran arriba y abajo,
      `E` usa y `Q` abre una lista con todo lo demás. Con la mano derecha: `I` `K`, `J` `L`, `Y` `H`, `O` y `U`. Un toque hace un paso; mantener la tecla sigue hasta soltarla. Con
      **Elegir teclas pulsándolas…** valen las que mejor te salgan, con cualquier mano, y bastan cinco o menos.
@@ -114,11 +121,12 @@ Se pueden cambiar en *Aplicación → Ajustes → Atajos*.
 
 - **Una pulsación, una acción.** No hay secuencias ni repeticiones automáticas.
 - **Tramos cortos:** avanzar un poco y pararse solo está disponible si marcas que juegas sin otras personas.
-- **Teclas de cada juego:** Hiladia envía las más habituales. En Final Fantasy VII Rebirth pone ya las suyas; en los demás,
+- **Teclas de cada juego:** Hiladia envía las más habituales. En Final Fantasy VII (Steam Edition) y VII Rebirth pone ya las suyas; en los demás,
   si una acción no hace nada, graba la correcta en **Editar todo… → Teclas del juego**.
 - **Solo teclado y ratón:** no cambia los botones de un mando.
 - **Si parece que no hace nada:** el estado dice cuántas pulsaciones ha recibido y enviado, y si está esperando a otro programa.
 - **Velocidad de giro:** se cambia con la barra de la capa, también mientras juegas.
+- **Tus teclas cómodas** se guardan solo en tu PC y se borran en **Sobre ti… → Borrar mis datos**.
 - **Pulsaciones tolerantes:** se pueden ignorar los roces y los toques repetidos (*Movimiento y tolerancia*).
 - **Se para sola** al salir del juego, y suelta todo si Hiladia falla o se cierra.
 - **No funciona** con juegos abiertos como administrador. Algunos juegos ven los botones del ratón aunque Hiladia los use:

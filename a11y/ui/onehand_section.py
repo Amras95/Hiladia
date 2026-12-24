@@ -9,14 +9,17 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QMessageBox,
                                QPushButton, QSlider)
 
+from ..capture.sources import CaptureSource
 from ..config import AppConfig, app_data_dir
 from ..glossary import game_id_for
-from ..onehand import Profile, ProfileStore, TEMPLATES, anticheat, build, games
+from ..onehand import Profile, ProfileStore, TEMPLATES, anticheat, build, games, layout, person as person_data
+from ..onehand.menus import MenuWatcher
 from ..onehand.templates import MODES
 from ..platform import input_remap, win32
 from ..platform.input_remap import RemapProcess, key_label
 from .onehand_dialogs import GuideDialog, KeyWizard, ProfileEditor
 from .onehand_panel import STATES, OneHandPanel
+from .onehand_setup import GameKeys, PersonWizard
 from .source_picker import SourcePicker
 
 log = logging.getLogger(__name__)
@@ -31,6 +34,7 @@ ENDINGS = {
 }
 
 
+SHORT_STEP = "Un toque avanza un tramo corto y se para solo (solo si juego sin otras personas)"
 _GAME = Qt.UserRole + 1             # nombre con el que se guarda el perfil; en pantalla se ve el título
 
 
@@ -81,6 +85,8 @@ class OneHandSection(QFrame):
         self.profile: Profile | None = None
         self.process: RemapProcess | None = None
         self.panel: OneHandPanel | None = None
+        self.watcher: MenuWatcher | None = None
+        self._menu = False                             # lo último que se ha visto en la pantalla del juego
         self._picked: win32.WindowInfo | None = None   # la elegida a mano: puede no salir en la lista normal
         self.other_layer = ""                          # aviso si la capa 4 está activa: las dos a la vez se estorban
         self._pid = 0
@@ -122,18 +128,21 @@ class OneHandSection(QFrame):
         g.addWidget(self.refresh_btn, 0, 2)
         self.template_combo = combo(1, "Plantilla:", TEMPLATES.items())
         self.hand_combo = combo(2, "Mano:", [("left", "Izquierda"), ("right", "Derecha")])
+        # en la misma fila que la mano: nunca se ven las dos
+        self.camera_combo = combo(2, "Cámara del juego:", [(False, "La giro yo"), (True, "No se gira (está fija)")])
         self.mode_combo = combo(3, "Forma de jugar:", MODES.items())
         self.route_combo = combo(4, "Cómo llega al juego:", [
             ("guide", "Guía: cambio yo las teclas en los ajustes del juego (sin riesgo)"),
             ("remap", "Reasignar: Hiladia cambia las teclas mientras juego")])
-        self.single_check = QCheckBox("Un toque avanza un tramo corto y se para solo (solo si juego sin otras personas)")
+        self.single_check = QCheckBox(SHORT_STEP)
         g.addWidget(self.single_check, 5, 0, 1, 3)
         row = QHBoxLayout()
         self.wizard_btn = QPushButton("Elegir teclas pulsándolas…")
+        self.keys_btn = QPushButton("Teclas del juego…")
         self.edit_btn = QPushButton("Editar todo…")
         self.guide_btn = QPushButton("Ver guía…")
         self.reset_btn = QPushButton("Volver a la plantilla")
-        for b in (self.wizard_btn, self.edit_btn, self.reset_btn, self.guide_btn):
+        for b in (self.wizard_btn, self.keys_btn, self.edit_btn, self.reset_btn, self.guide_btn):
             row.addWidget(b)
         g.addLayout(row, 6, 0, 1, 3)
         self.start_btn = QPushButton()
@@ -152,24 +161,23 @@ class OneHandSection(QFrame):
         self.status.setAccessibleName("Estado del juego a una mano")
         g.addWidget(self.status, 10, 0, 1, 3)
         self.speed = QSlider(Qt.Horizontal)
-        self.speed.setRange(3, 50)                           # cientos de píxeles por segundo
         self.speed.setPageStep(5)
-        self.speed.setAccessibleName("Velocidad de giro de la cámara")
-        lbl = QLabel("Velocidad de giro:")
-        lbl.setBuddy(self.speed)
+        self.speed_label = QLabel()
+        self.speed_label.setBuddy(self.speed)
         self.speed_value = QLabel()
-        g.addWidget(lbl, 9, 0)
+        g.addWidget(self.speed_label, 9, 0)
         g.addWidget(self.speed, 9, 1)
         g.addWidget(self.speed_value, 9, 2)
         self._save_speed = QTimer(self, interval=400, singleShot=True, timeout=lambda: self.store.save(self.profile))
 
         self.refresh_btn.clicked.connect(self._pick_game)
         self.game_combo.activated.connect(lambda _i: self._choose_game())
-        for c in (self.template_combo, self.hand_combo, self.mode_combo):
+        for c in (self.template_combo, self.hand_combo, self.mode_combo, self.camera_combo):
             c.activated.connect(lambda _i: self._change_template())
         self.route_combo.activated.connect(lambda _i: self._quick())
         self.single_check.clicked.connect(lambda _on: self._quick())
-        self.wizard_btn.clicked.connect(lambda: self._dialog(KeyWizard))
+        self.wizard_btn.clicked.connect(lambda: self._about_person() if self.profile.template == "effortless" else self._dialog(KeyWizard))
+        self.keys_btn.clicked.connect(self._ask_game_keys)
         self.edit_btn.clicked.connect(lambda: self._dialog(ProfileEditor))
         self.reset_btn.clicked.connect(lambda: self._change_template(reset=True))
         self.guide_btn.clicked.connect(self.show_guide)
@@ -220,20 +228,22 @@ class OneHandSection(QFrame):
         if self.profile is None or self.profile.game != game:
             self.status.setText("")
         self.profile = (self.store.load(game) or build("reduced", game)) if game else None
-        if game:
-            self._known_keys(self.profile)
+        if game and self._known_keys(self.profile) and self.profile.template == "effortless":
+            who = person_data.load(app_data_dir())           # se preparó sin saber qué juego era
+            if who is not None:
+                self.profile = layout.build(who, self.profile, self.profile.fixed_camera)
         if game:
             self.cfg.onehand.game = game
         self._sync()
 
-    def _known_keys(self, p: Profile) -> None:
+    def _known_keys(self, p: Profile) -> bool:
         w = self.game_combo.currentData()
-        games.apply(p, games.find(p.game, w.title if w else ""))
+        return games.apply(p, games.find(p.game, w.title if w else ""))
 
     def _sync(self) -> None:
         p, on = self.profile, self.process is not None
         for w in (self.template_combo, self.hand_combo, self.mode_combo, self.route_combo, self.single_check,
-                  self.wizard_btn, self.edit_btn, self.reset_btn):
+                  self.camera_combo, self.wizard_btn, self.keys_btn, self.edit_btn, self.reset_btn):
             w.setEnabled(p is not None and not on)
         self.game_combo.setEnabled(not on)
         self.refresh_btn.setEnabled(not on)
@@ -243,19 +253,28 @@ class OneHandSection(QFrame):
         self.move_check.setEnabled(on)
         if p is not None:
             for c, value in ((self.template_combo, p.template), (self.hand_combo, p.hand), (self.mode_combo, p.mode),
-                             (self.route_combo, p.route)):
+                             (self.route_combo, p.route), (self.camera_combo, p.fixed_camera)):
                 c.setCurrentIndex(max(0, c.findData(value)))
             self.single_check.setChecked(p.single_player)
             self.speed.blockSignals(True)
-            self.speed.setValue(round(p.turn_speed / 100))
+            steps = self._turn_setting() == "turn_px"
+            self.speed.setRange(*((1, 30) if steps else (3, 50)))    # cientos de píxeles, o de píxeles por segundo
+            self.speed.setValue(round(getattr(p, self._turn_setting()) / 100))
+            self.speed_label.setText("Cuánto gira cada toque:" if steps else "Velocidad de giro:")
+            self.speed.setAccessibleName(self.speed_label.text().rstrip(":"))
             self.speed.blockSignals(False)
             self.speed_value.setText(str(self.speed.value()))
             reduced = p.template == "reduced"
-            self.single_check.setVisible(reduced or "step" in (p.advance, p.turn_mode))   # en los demás casos no cambia nada
-            for c, on_ in ((self.hand_combo, True), (self.mode_combo, p.template == "general")):
+            easy = p.template == "effortless"
+            self.single_check.setText("Juego sin otras personas (deja que los giros con teclas se paren solos)" if easy else SHORT_STEP)
+            self.single_check.setVisible(p.turn_method == "keys" and not p.fixed_camera if easy
+                                         else reduced or "step" in (p.advance, p.turn_mode))   # si no, no cambia nada
+            for c, on_ in ((self.hand_combo, not easy), (self.camera_combo, easy), (self.mode_combo, p.template == "general")):
                 c.setVisible(on_)
                 self._labels[c].setVisible(on_)
-            self.wizard_btn.setVisible(reduced)
+            self.wizard_btn.setVisible(reduced or easy)
+            self.wizard_btn.setText("Sobre ti…" if easy else "Elegir teclas pulsándolas…")
+            self.keys_btn.setVisible(easy)
         guide = p is None or p.route == "guide"
         self.start_btn.setEnabled(p is not None)
         self.start_btn.setText("■ Desactivar" if on else "Abrir la guía" if guide else "▶ Activar")
@@ -281,24 +300,43 @@ class OneHandSection(QFrame):
         self.profile.single_player = self.single_check.isChecked()
         self._keep(self.profile)
 
+    def _turn_setting(self) -> str:
+        """En «Sin esfuerzo» no se mantiene la tecla: lo que importa es cuánto gira cada toque."""
+        return "turn_px" if self.profile.template == "effortless" else "turn_speed"
+
     def _change_speed(self, value: int) -> None:
-        self.profile.turn_speed = value * 100
+        setattr(self.profile, self._turn_setting(), value * 100)
         self.speed_value.setText(str(value))
         self._save_speed.start()
         if self.process is not None:
-            self.process.set_turn_speed(value * 100)         # se nota al momento, sin desactivar
+            self.process.tune(self._turn_setting(), value * 100)         # se nota al momento, sin desactivar
 
     def _change_template(self, reset: bool = False) -> None:
         old = self.profile
         template, hand, mode = (c.currentData() for c in (self.template_combo, self.hand_combo, self.mode_combo))
         if template != "general":
             mode = "keyboard"
-        if not reset and (template, hand, mode) == (old.template, old.hand, old.mode):
+        fixed = self.camera_combo.currentData()
+        if not reset and (template, hand, mode, fixed) == (old.template, old.hand, old.mode, old.fixed_camera):
             return
+        who = None
+        if template == "effortless":
+            who = person_data.load(app_data_dir()) or self._ask_person()
+            if who is None:
+                self._sync()
+                return
         if self.store.path(old.game).exists() and QMessageBox.question(
                 self, "Cambiar de plantilla", "Tus teclas y ajustes de este juego se cambiarán por los de la plantilla. "
                 "Las teclas del juego y tus combinaciones se conservan. ¿Seguir?") != QMessageBox.Yes:
             self._sync()
+            return
+        if who is not None:
+            first = old.template != "effortless"
+            if first and not old.known_keys:
+                fixed = self._ask_fixed_camera()
+            self._keep(layout.build(who, old, fixed))
+            if first and not old.known_keys:
+                self._ask_game_keys()                        # con otras teclas parecería que no hace caso
             return
         new = build(template, old.game, hand, mode)
         new.actions = new.actions | old.actions              # las habilidades de MMORPG solo están en su plantilla
@@ -309,6 +347,34 @@ class OneHandSection(QFrame):
             QMessageBox.information(self, "Solo ratón", "Antes de jugar, quita en los ajustes del juego lo que hagan el botón "
                                     "derecho, el central, la rueda y los laterales. Hiladia no puede evitar que lleguen "
                                     "también al juego, y si no harían las dos cosas.")
+
+    def _ask_person(self) -> person_data.Person | None:
+        d = PersonWizard(self, app_data_dir())
+        if d.exec() != QDialog.Accepted or d.person is None:
+            return None
+        person_data.save(d.person, app_data_dir())
+        return d.person
+
+    def _ask_fixed_camera(self) -> bool:
+        box = QMessageBox(QMessageBox.Question, "La cámara de este juego", "¿Quién mueve la cámara en este juego?", parent=self)
+        box.addButton("La muevo yo", QMessageBox.NoRole)
+        fixed = box.addButton("Se mueve sola o está fija", QMessageBox.YesRole)
+        box.exec()
+        return box.clickedButton() is fixed
+
+    def _ask_game_keys(self) -> None:
+        d = GameKeys(self.profile, self)
+        if d.exec() != QDialog.Accepted:
+            return
+        who = person_data.load(app_data_dir())
+        if d.p.absent != self.profile.absent and who is not None:    # su tecla queda para otra acción
+            d.p = layout.build(who, d.p, d.p.fixed_camera)
+        self._keep(d.p)
+
+    def _about_person(self) -> None:
+        who = self._ask_person()
+        if who is not None:
+            self._keep(layout.build(who, self.profile, self.profile.fixed_camera))
 
     def _dialog(self, cls) -> None:
         d = cls(self.profile, self)
@@ -352,6 +418,10 @@ class OneHandSection(QFrame):
         log.info("Capa 3: activada en %s (%s), plantilla %s/%s/%s, giro %s", self.profile.game, w.process,
                  self.profile.template, self.profile.hand, self.profile.mode, self.profile.turn_method)
         self.process = RemapProcess(self.profile, pid)
+        self._menu, self._fades = False, 0
+        if self.profile.auto_menu and games.has_menus(self.profile):
+            self.watcher = MenuWatcher(CaptureSource("window", w.title, hwnd=w.hwnd, process=w.process),
+                                       in_front=lambda: input_remap.foreground_pid() == pid)
         self.panel = OneHandPanel(self.profile, self.cfg.onehand.panel_pos, not self.cfg.onehand.show_panel,
                                   self.cfg.ui.font_size)
         self.panel.moved.connect(self._panel_moved)
@@ -378,6 +448,9 @@ class OneHandSection(QFrame):
 
     def stop(self, reason: str = "closed") -> None:
         self._timer.stop()
+        if self.watcher is not None:
+            self.watcher.stop()
+            self.watcher = None
         if self.process is not None:
             self.process.stop()
             self.process = None
@@ -405,6 +478,12 @@ class OneHandSection(QFrame):
             else:
                 self.stop(m[1])
                 return
+        if self.watcher is not None and self.watcher.menu not in (None, self._menu):
+            self._menu = self.watcher.menu                   # solo al cambiar: lo que se elija a mano se respeta
+            self.process.tune("menu", self._menu)
+        if self.watcher is not None and self.watcher.fades != self._fades:
+            self._fades = self.watcher.fades
+            self.process.tune("halt", True)
         self._ticks += 1
         if self._ticks % 10 == 0:
             self._look_in_front()

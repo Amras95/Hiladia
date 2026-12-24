@@ -19,7 +19,12 @@ class Action:
 # Acciones que resuelve el motor, sin tecla propia del juego
 SPECIAL = {"advance": "Avanzar", "layer": "Cambiar de capa", "list": "Lista de acciones",
            "turn_left": "Girar a la izquierda", "turn_right": "Girar a la derecha",
-           "look_up": "Mirar arriba", "look_down": "Mirar abajo", "close": "Cerrar la lista"}
+           "look_up": "Mirar arriba", "look_down": "Mirar abajo", "close": "Cerrar la lista",
+           "menu_mode": "Modo menú"}
+MOVES = ("move_forward", "move_back", "move_left", "move_right")
+# En modo menú, las teclas de andar y girar hacen de flechas
+MENU_KEYS = {"advance": "move_forward", "turn_left": "move_left", "turn_right": "move_right",
+             "look_up": "move_forward", "look_down": "move_back"}
 # Abren un grupo de habilidades; con él abierto, las mismas cuatro teclas usan las suyas
 GROUPS = ("group1", "group2", "group3", "group4")
 TURNS = {"turn_left": (-1, 0), "turn_right": (1, 0), "look_up": (0, -1), "look_down": (0, 1)}
@@ -33,7 +38,7 @@ def defaults() -> dict[str, Action]:
         "move_forward": a("Ir hacia delante", "W"), "move_back": a("Ir hacia atrás", "S"),
         "move_left": a("Ir a la izquierda", "A"), "move_right": a("Ir a la derecha", "D"),
         "attack": a("Atacar", "mouse:left"), "aim": a("Apuntar", "mouse:right", toggle=True),
-        "interact": a("Interactuar", "E"), "jump": a("Saltar", "Espacio"), "reload": a("Recargar", "R"),
+        "interact": a("Interactuar", "E"), "cancel": a("Cancelar o volver"), "jump": a("Saltar", "Espacio"), "reload": a("Recargar", "R"),
         "run": a("Correr", "Mayús", toggle=True), "crouch": a("Agacharse", "Ctrl", toggle=True),
         "inventory": a("Inventario", "I"), "map": a("Mapa", "M"), "menu": a("Menú del juego", "Esc"),
         "slot1": a("Objeto 1", "1"), "slot2": a("Objeto 2", "2"), "slot3": a("Objeto 3", "3"),

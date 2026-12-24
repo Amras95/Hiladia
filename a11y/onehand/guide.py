@@ -11,7 +11,7 @@ from .profile import Profile
 _IN_GAME = {"advance": "Ir hacia delante (o «correr automáticamente», si existe)",
             "turn_left": "Girar la cámara a la izquierda", "turn_right": "Girar la cámara a la derecha",
             "look_up": "Mirar arriba", "look_down": "Mirar abajo"}
-_ONLY_REMAP = {"layer", "list", "close"}
+_ONLY_REMAP = {"layer", "list", "close", "menu_mode"}
 
 HINTS = [
     "«Alternar» en lugar de «mantener» para correr, agacharse y apuntar.",
