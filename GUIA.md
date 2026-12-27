@@ -229,9 +229,7 @@ manda sobre él.
 - **Crear / editar** (para traductores): juegas con la traducción activada y cada texto que aparece se guarda con un
   borrador automático. Lo corriges y pulsas *Guardar y activar* o *Exportar .json…*. Los borradores sin revisar no
   se exportan salvo que lo marques.
-- **Repositorio propio:** `docs/fan-translations-repo/` es una plantilla lista para subir a GitHub, y
-  `tools/build_fan_index.py` genera su `index.json` validando cada paquete.
-- **Formato:** está documentado en `a11y/fan/pack.py`. Se puede exportar sin el texto original (solo una huella de
+- **Compartirla:** se puede exportar sin el texto original (solo una huella de
   cada línea) para no publicar frases del juego.
 
 ### Lee siempre el texto original
